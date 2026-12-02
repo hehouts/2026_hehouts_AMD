@@ -20,7 +20,7 @@ requires:
 
 ```bash
 module load conda
-conda activate snakemake    # or any env with sourmash
+conda activate branchwater   # has sourmash + branchwater; the snakemake env may not
 
 # GTDB query sketch: look for "ksize 31" under the signatures listed
 sourmash sig fileinfo /home/ctbrown/scratch3/2026-gtdb-dl/gtdb-cds-rs226.species.singleton.sig.zip
