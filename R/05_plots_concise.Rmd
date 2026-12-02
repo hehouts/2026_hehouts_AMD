@@ -1,0 +1,130 @@
+---
+title: "AMD core microbes, plots (k=21)"
+output: html_document
+---
+
+Reads `prevalence_grid.csv` from `02_core_prevalence.Rmd`. Core size = number of taxa present (≥ gate intersect hashes) in at least the given % of the 103 metagenomes.
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.width = 11, fig.height = 4.5)
+library(tidyverse)
+
+grid  <- read_csv("intermediate_files/core_prevalence/prevalence_grid.csv", show_col_types = FALSE)
+cuts  <- c(0.90, 0.95, 0.999)
+tan   <- "#FEE391"   # strict only
+brown <- "#993404"   # recovered
+
+pct      <- \(x) paste0(as.numeric(x) * 100, "%")
+gate_lab <- labeller(gate_ih = \(x) paste0("gate ≥ ", x, " ih"))
+
+# core size for every level x method x gate x recovery x cutoff
+core_n <- grid %>%
+  crossing(min_freq = cuts) %>%
+  summarize(n_core = sum(freq >= min_freq), .by = c(level, method, gate_ih, recov_ih, min_freq))
+
+theme_set(theme_minimal() +
+            theme(legend.position = "top", panel.grid.major.x = element_blank(),
+                  strip.text = element_text(face = "bold", color = brown)))
+
+strict_plot <- function(lvl, ylab) {
+  core_n %>%
+    filter(level == lvl, method == "strict only") %>%
+    ggplot(aes(factor(min_freq), n_core)) +
+    geom_col(fill = tan, width = 0.75) +
+    geom_text(aes(label = n_core), vjust = -0.3, size = 3) +
+    scale_x_discrete(labels = pct) +
+    facet_wrap(~ gate_ih, nrow = 1, labeller = gate_lab) +
+    labs(x = "Minimum prevalence (% of metagenomes)", y = ylab)
+}
+```
+
+# Strict only
+
+## 1. Species core size
+
+Number of core species at each gate (panel) and prevalence cutoff (x). Higher gates and cutoffs shrink the core.
+
+```{r strict-species}
+strict_plot("species", "Core species")
+```
+
+## 2. Genus core size
+
+Same as plot 1, at genus level.
+
+```{r strict-genus}
+strict_plot("genus", "Core genera")
+```
+
+## 3. Core species list
+
+Species present at ≥ 20 ih in ≥ 90% of metagenomes.
+
+```{r core-list}
+grid %>%
+  filter(level == "species", method == "strict only", gate_ih == 20, freq >= 0.90) %>%
+  arrange(desc(freq)) %>%
+  select(taxon, n_present, freq) %>%
+  knitr::kable(digits = 3)
+```
+
+# Recovery
+
+Recovery: genomes that meet the gate in ≥ 3 metagenomes keep their hits in all other metagenomes down to the recovery threshold.
+
+## 4. Strict vs recovered
+
+Species core size, strict (tan) next to recovered at recovery 10 ih (brown). Gates below 10 have no recovered bar.
+
+```{r recov-vs-strict}
+core_n %>%
+  filter(level == "species", method == "strict only" | recov_ih == 10) %>%
+  ggplot(aes(factor(min_freq), n_core, fill = method)) +
+  geom_col(position = position_dodge(0.8), width = 0.75) +
+  geom_text(aes(label = n_core), position = position_dodge(0.8), vjust = -0.3, size = 3) +
+  scale_fill_manual(values = c("strict only" = tan, "recovered" = brown)) +
+  scale_x_discrete(labels = pct) +
+  facet_wrap(~ gate_ih, nrow = 1, labeller = gate_lab) +
+  labs(x = "Minimum prevalence (% of metagenomes)", y = "Core species", fill = NULL)
+```
+
+## 5. Core size by recovery threshold
+
+One line per recovery threshold; dashed tan line is strict only. Lower recovery thresholds add more species.
+
+```{r recov-lines}
+recov <- filter(core_n, level == "species", method == "recovered")
+ggplot(recov, aes(factor(min_freq), n_core, color = factor(recov_ih), group = recov_ih)) +
+  geom_line(data = filter(core_n, level == "species", method == "strict only"),
+            aes(group = 1), color = tan, linetype = "dashed", linewidth = 0.8) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_color_manual(values = colorRampPalette(c("#C8703F", "#3B1F0E"))(n_distinct(recov$recov_ih))) +
+  scale_x_discrete(labels = pct) +
+  facet_wrap(~ gate_ih, nrow = 1, labeller = gate_lab) +
+  labs(x = "Minimum prevalence (% of metagenomes)", y = "Core species", color = "recovery ih")
+```
+
+## 6. Species gained by recovery at gate 50
+
+Each bar is one recovery threshold at gate 50: tan = strict core, brown = species added by recovery (+N).
+
+```{r recov-gain}
+strict50 <- core_n %>% filter(level == "species", method == "strict only", gate_ih == 50) %>%
+  select(min_freq, strict = n_core)
+gain50 <- core_n %>% filter(level == "species", method == "recovered", gate_ih == 50) %>%
+  left_join(strict50, by = "min_freq") %>%
+  mutate(added = n_core - strict)
+
+gain50 %>%
+  pivot_longer(c(strict, added), names_to = "part", values_to = "n") %>%
+  mutate(part = factor(part, c("added", "strict"))) %>%
+  ggplot(aes(factor(recov_ih), n, fill = part)) +
+  geom_col(width = 0.7) +
+  geom_text(data = gain50, aes(factor(recov_ih), n_core, label = paste0("+", added)),
+            inherit.aes = FALSE, vjust = -0.4, size = 3.2, color = brown) +
+  scale_fill_manual(values = c(strict = tan, added = brown),
+                    labels = c(added = "added by recovery", strict = "strict only")) +
+  facet_wrap(~ min_freq, nrow = 1, labeller = as_labeller(\(x) paste(pct(x), "prevalence"))) +
+  labs(x = "Recovery threshold (ih)", y = "Core species", fill = NULL)
+```
