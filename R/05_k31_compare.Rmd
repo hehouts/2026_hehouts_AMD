@@ -1,0 +1,150 @@
+---
+title: "AMD core microbes, k=31 vs k=21"
+date: "2026-12-02"
+output: html_document
+---
+
+# Compare k=31 with k=21
+
+Everything up to `03_core_prevalence_plot.Rmd` was run at k=21. This notebook compares that run with a second one at k=31, using the same 103 metagenomes, the same GTDB rs226 singleton sketch, and the same R steps.
+
+requires:
+  `../manysearch/SRR*.csv` (k=21, already done)
+  `../manysearch_k31/SRR*.csv` (k=31, from the Snakefile, see below)
+
+## How to generate the k=31 data
+
+### 1. Check that k=31 exists in both sketch sets
+
+`manysearch` can only search a k-mer size that is in both the query and the search target. wort SRA sigs are usually built at k=21, 31 and 51, but check both files before you submit 103 jobs:
+
+```bash
+module load conda
+conda activate snakemake    # or any env with sourmash
+
+# GTDB query sketch: look for "ksize 31" under the signatures listed
+sourmash sig fileinfo /home/ctbrown/scratch3/2026-gtdb-dl/gtdb-cds-rs226.species.singleton.sig.zip
+
+# one metagenome, as a spot check
+sourmash sig fileinfo /group/ctbrowngrp5/wort/wort-sra/sigs/SRR13197465.sig
+```
+
+If either one has no k=31, stop here: the run won't produce anything useful.
+
+### 2. Point the Snakefile at k=31
+
+The Snakefile hardcodes `-k 21` and writes to `manysearch/`. Running it with only `-k 31` changed would overwrite the k=21 results, because the output names are the same. Make two edits:
+
+```python
+KSIZE = 31
+
+rule all:
+    input:
+        expand("/group/ctbrowngrp6/2026_hehouts_AMD/manysearch_k{k}/{sample_i}.csv",
+               k=KSIZE, sample_i=SAMPLE_LST)
+
+rule manysearch:
+    ...
+    output:
+        "/group/ctbrowngrp6/2026_hehouts_AMD/manysearch_k{k}/{sample_i}.csv"
+    shell:
+        """
+        sourmash scripts manysearch \
+            -k {wildcards.k} --scaled 1000 --threshold 0 \
+            ...
+        """
+```
+
+Putting `k` in the path also keeps a later k=51 run from overwriting anything. The existing k=21 files stay in `manysearch/`.
+
+### 3. Dry run
+
+From the project folder, check what Snakemake plans to do before you submit anything. It should list 103 `manysearch` jobs, all writing to `manysearch_k31/`:
+
+```bash
+cd /group/ctbrowngrp6/2026_hehouts_AMD
+conda activate snakemake
+snakemake -n
+```
+
+If it lists 0 jobs or writes to `manysearch/`, the edit didn't take.
+
+### 4. Submit
+
+```bash
+mkdir -p logs              # SLURM won't create it, and the job fails silently without it
+sbatch snakemake.sbatch
+```
+
+Check progress with:
+
+```bash
+squeue -u $USER
+ls manysearch_k31/*.csv | wc -l     # should reach 103
+tail logs/manysearch_<jobid>.err
+```
+
+### Resources
+
+There are two layers of jobs:
+
+| | Controller (`snakemake.sbatch`) | Each `manysearch` job (`Snakefile`) |
+|---|---|---|
+| What it does | Runs Snakemake, submits and tracks the jobs | Searches one metagenome against GTDB |
+| Count | 1 | 103 (up to 100 at once, `-j 100`) |
+| CPUs | 1 | 4 (`MANYSEARCH_THREADS`) |
+| Memory | 4 GB | 32 GB (`MANYSEARCH_MEM`) |
+| Time limit | 14 h | 120 min (`MANYSEARCH_RUNTIME`) |
+| Account / partition | `ctbrowngrp` / `bmh` | `ctbrowngrp` / `bmh` (or `high2`) |
+| Environment | conda env `snakemake` | `env.yml` (sourmash 4.9.4, branchwater 0.9.15), built once by `--use-conda` |
+
+k=31 should need about the same resources as k=21: the sketches are at the same scaled value, so the hash counts are similar. If any jobs hit the 120-minute or 32 GB limit, raise them in the Snakefile and resubmit. `--rerun-incomplete` and `--keep-going` mean only the failed or missing samples rerun.
+
+### 5. Run the R steps on the k=31 output
+
+`01_build_manysearch_csvs.Rmd` and `02_core_prevalence.Rmd` read from `../manysearch` and `02` writes to `./core_prevalence`. To keep the k=21 results, point them at k=31 versions:
+
+- `01`: `in_dir <- "../manysearch_k31"`
+- `02`: `in_dir <- "../manysearch_k31"` and `out_dir <- "./core_prevalence_k31"`
+
+Then knit `01` and `02` as before. `02` takes about 5 minutes and needs about 64 GB of memory.
+
+## Setup
+
+```{r setup, message = FALSE, warning = FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+```
+
+## Parameters
+
+```{r params}
+k_runs <- c(k21 = 21, k31 = 31)
+
+# per-metagenome manysearch CSVs from the Snakefile
+manysearch_dirs <- c(k21 = "../manysearch",
+                     k31 = "../manysearch_k31")
+
+# prevalence tables from 02_core_prevalence.Rmd
+prevalence_dirs <- c(k21 = "./core_prevalence",
+                     k31 = "./core_prevalence_k31")
+
+n_expected <- 103   # metagenomes in sra_accessions_AMD.txt
+```
+
+## 1. Check that both runs are complete
+
+```{r check-inputs}
+input_status <- tibble(run = names(k_runs), ksize = k_runs) %>%
+  mutate(n_srr_csv   = map_int(manysearch_dirs[run],
+                               \(d) length(list.files(d, pattern = "^SRR.*\\.csv$"))),
+         prevalence  = map_lgl(prevalence_dirs[run],
+                               \(d) file.exists(file.path(d, "prevalence_grid.csv"))),
+         complete    = n_srr_csv == n_expected & prevalence)
+
+### Update User
+input_status
+if (!all(input_status$complete)) {
+  cat("WARNING: not every run is complete. See 'How to generate the k=31 data' above.\n")
+}
+```
