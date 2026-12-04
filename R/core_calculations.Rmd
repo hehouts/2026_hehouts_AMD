@@ -75,35 +75,70 @@ Rebuilt if the `.rds` file is missing, or if any `SRR*_k<ksize>.csv` is newer th
 Each SRR CSV is read once, only 3 columns, and filtered right away. Only the small filtered pieces are held in memory.
 
 ```{r build}
+# ---- Decide whether to rebuild ----------------------------------------------
+# Rebuild the slim hits table if EITHER:
+#   (a) it doesn't exist yet, OR
+#   (b) any raw SRR csv was modified after the slim file was last saved
+#       (e.g. you re-ran manysearch or added a new metagenome).
+# file.mtime() = "last modified" time of a file.
+# any(...) is TRUE if at least one SRR file is newer than hits_file.
+# || only evaluates the right side if the left is FALSE, so file.mtime(hits_file)
+# is never called on a file that doesn't exist.
 need_build <- !file.exists(hits_file) || any(file.mtime(srr_files) > file.mtime(hits_file))
 
 if (need_build) {
-  t0 <- Sys.time()
+  # ---- Slow path: read every raw SRR csv ------------------------------------
+  t0 <- Sys.time()                     # start a timer to report build time at the end
+
+  # Empty list with one slot per metagenome. Each slot will hold that
+  # metagenome's filtered hits. Filling a pre-sized list is faster than
+  # growing a data frame row by row.
   pieces <- vector("list", n_metag)
 
+  # seq_along(srr_files) = 1, 2, ..., n_metag (one loop per SRR file)
   for (i in seq_along(srr_files)) {
     pieces[[i]] <- read_csv(srr_files[i],
+                            # read only the 3 columns we need; skipping the rest
+                            # saves a lot of memory and time on big files
                             col_select = c(query_name, match_name, intersect_hashes),
+                            # declare column types up front ("c" = character,
+                            # "d" = number) so readr doesn't have to guess
                             col_types  = cols(query_name = "c", match_name = "c",
                                               intersect_hashes = "d"),
-                            show_col_types = FALSE) %>%
+                            show_col_types = FALSE) %>%   # silence readr's column message
+      # drop weak hits right away (ih < 3), so they never pile up in memory
       filter(intersect_hashes >= build_min_ih)
   }
+  # At this point: pieces[[1]] = filtered hits from SRR file 1, pieces[[2]] = file 2, ...
+  # Columns in each piece:
+  #   query_name       = reference genome (GTDB name, includes taxonomy)
+  #   match_name       = metagenome (SRR accession)
+  #   intersect_hashes = shared hashes between that genome and that metagenome
 
+  # Stack all pieces into one long table (one row per genome x metagenome hit)
   hits <- bind_rows(pieces)
-  rm(pieces)
+  rm(pieces)                           # free the memory used by the separate pieces
 
-  # temp file + rename, so a crash never leaves a "finished" file
+  # ---- Save the slim table ---------------------------------------------------
+  # Write to a temporary name first, then rename it. If R crashes mid-write,
+  # only the .tmp file is left half-written; hits_file is never a broken file
+  # that would look "up to date" on the next run.
   tmp <- paste0(hits_file, ".tmp")
   saveRDS(hits, tmp, compress = FALSE)   # uncompressed: bigger on disk, much faster to load
-  file.rename(tmp, hits_file)
+  file.rename(tmp, hits_file)            # the rename is near-instant, so it's all-or-nothing
 
+  # ---- Report what was built -------------------------------------------------
+  # Number of distinct reference genomes with at least one hit >= build_min_ih
   cat(sprintf("%d genomes with >= %d ih in any metagenome\n",
               n_distinct(hits$query_name), build_min_ih))
+  # Row count (with commas), full path of the saved file, and minutes elapsed
   cat(format(nrow(hits), big.mark = ","), "rows written to", normalizePath(hits_file),
       "in", round(as.numeric(difftime(Sys.time(), t0, units = "mins")), 1), "min\n")
+
 } else {
+  # ---- Fast path: slim table is up to date, just load it --------------------
   hits <- readRDS(hits_file)
+  # Report the file path, when it was last built, and how many rows it has
   cat(sprintf('"%s" up to date (last built %s), loaded %s rows\n',
               normalizePath(hits_file), format(file.mtime(hits_file), "%Y-%m-%d %H:%M"),
               format(nrow(hits), big.mark = ",")))
