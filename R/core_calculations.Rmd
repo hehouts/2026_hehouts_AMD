@@ -169,23 +169,30 @@ cat(n_distinct(hits$match_name), "of", n_metag, "metagenomes have hits\n")
 For each `min_ih` and level: keep hits with `intersect_hashes >= min_ih`, count distinct metagenomes per taxon (`n_present`), and compute `freq = n_present / n_metag`. That is 5 `min_ih` values × 2 levels = 10 passes over the table.
 
 ```{r prevalence}
-prevalence_at <- function(m, level) {
-  hits %>%
-    filter(intersect_hashes >= m) %>%
-    distinct(taxon = .data[[level_col[[level]]]], match_name) %>%
-    count(taxon, name = "n_present") %>%
-    mutate(freq   = n_present / n_metag,
-           min_ih = m,
-           level  = level,
-           method = "strict only")
+t0 <- Sys.time()
+prevalence_list <- list()   # one table per min_ih x level, stacked at the end
+
+for (m in min_ih_cuts) {          # 3, 10, 20, 50, 75
+  for (lev in levels) {           # "species", "genus"
+    taxon_col <- level_col[[lev]] # "species_name" or "genus_name"
+
+    one <- hits %>%
+      filter(intersect_hashes >= m) %>%                      # hits that meet this min_ih
+      distinct(taxon = .data[[taxon_col]], match_name) %>%   # one row per taxon x metagenome
+      count(taxon, name = "n_present") %>%                   # metagenomes each taxon is in
+      mutate(freq   = n_present / n_metag,                   # prevalence, 0-1
+             min_ih = m,
+             level  = lev,
+             method = "strict only")
+
+    prevalence_list[[length(prevalence_list) + 1]] <- one
+  }
 }
 
-t0 <- Sys.time()
-prevalence_table <- expand_grid(m = min_ih_cuts, level = levels) %>%
-  pmap(\(m, level) prevalence_at(m, level)) %>%
-  list_rbind() %>%
+prevalence_table <- bind_rows(prevalence_list) %>%
   select(level, method, min_ih, taxon, n_present, freq) %>%
   arrange(level, min_ih, desc(freq))
+rm(prevalence_list, one)
 
 cat(format(nrow(prevalence_table), big.mark = ","), "rows, computed in",
     round(as.numeric(difftime(Sys.time(), t0, units = "secs"))), "seconds\n")
