@@ -31,7 +31,7 @@ library(paletteer)
 ## concatenate and filter
 * It keeps the header once and finds the intersect_hashes column by name, so column order doesn’t matter.
 * FPAT handles quoted names that contain commas.
-* The SRR*.csv glob skips your existing combined CSVs.
+* The SRR*_k21.csv glob skips your existing combined CSVs and the k31 outputs.
 
 ```{bash}
 
@@ -45,7 +45,7 @@ gawk -v FPAT='([^,]*)|("[^"]*")' '
              if (NR == 1) print
              next }
   $col >= 20
-' SRR*.csv > manysearch_strict_ih20.csv
+' SRR*_k21.csv > manysearch_strict_ih20.csv
 wc -l ../manysearch/manysearch_strict_ih20.csv
 ```
 ```{bash}
@@ -175,8 +175,9 @@ in_file <- file.path(in_dir, sprintf("manysearch_gate%d_recov%d.csv",
                                      build_gate_ih_min, build_recov_ih_min))
 out_dir <- "./core_prevalence_strict"
 
+ksize <- 21  # k-mer size of the manysearch outputs (SRR..._k21.csv); k31 not used yet
 # denominator = all metagenomes, even ones with no hits
-n_srr <- length(list.files(in_dir, pattern = "^SRR.*\\.csv$"))
+n_srr <- length(list.files(in_dir, pattern = sprintf("^SRR.*_k%d\\.csv$", ksize)))
 
 ### Check: gates are covered by the build CSV, and the core gate was computed
 stopifnot(all(gate_cuts >= build_gate_ih_min), gate_ih_min %in% gate_cuts)

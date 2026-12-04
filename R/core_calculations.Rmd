@@ -9,9 +9,9 @@ output: html_document
 All slow steps live here. Results are written to files, and `core_plots.Rmd` reads only those files.
 
 requires:
-  `../manysearch/SRR*.csv` (raw manysearch output, one file per metagenome)
+  `../manysearch/SRR*_k21.csv` (raw manysearch output, one file per metagenome; `_k31` files are ignored for now)
 generates:
-  `../manysearch/manysearch_min_ih3_min_metag3.parquet` (slim hits table, rebuilt only when stale)
+  `../manysearch/manysearch_k21_min_ih3_min_metag3.parquet` (slim hits table, rebuilt only when stale)
   `./core_prevalence/prevalence_table.csv`
   `./core_prevalence/core_counts.csv`
   `./core_prevalence/core_species_min_ih20_min_freq90.csv`
@@ -25,6 +25,7 @@ Terms here follow `dib-lab/2026-pancoding-core` (`scripts/summarize-manysearch-b
 |---|---|---|
 | `query_name` | A reference genome (GTDB). Full name includes the taxonomy, e.g. `GCA_xxx s__Genus species ...` | Same column. |
 | `match_name` | A metagenome (one SRR accession). | Same column. Called "metagenome" in the script, "accession" in the notebook. |
+| `ksize` | k-mer size of the sketches compared by manysearch (21 or 31). Raw outputs are named `SRR..._k<ksize>.csv`. Only k21 is used for now. | sourmash `-k`. |
 | `intersect_hashes` (ih) | Number of hashes shared by a genome and a metagenome. | Same column. |
 | `min_ih` | Minimum `intersect_hashes` for a hit to count. Replaces "gate" / `gate_ih` from the older Rmds. | `--min-intersect` (script), `INTERSECT_THRESHOLD` (notebook). |
 | `min_metag` | A genome is kept only if it has ≥ `build_min_ih` ih in at least this many metagenomes. Size-reduction filter applied at build time. | Not used in pancoding-core. |
@@ -32,7 +33,7 @@ Terms here follow `dib-lab/2026-pancoding-core` (`scripts/summarize-manysearch-b
 | `genus_name` | Word 2 of `query_name` (e.g. `s__Prevotella`). Replaces `genus` from the older Rmds. | Not used in pancoding-core. |
 | `level` | Whether `taxon` is a `species_name` or a `genus_name`. | Not used (species only). |
 | `taxon` | The species_name or genus_name a row describes. | `species_name`. |
-| `n_metag` | Denominator: number of metagenomes = number of `SRR*.csv` files, **including metagenomes with no hits**. Replaces `n_srr`. | Same name, but pancoding-core counts only metagenomes *with* hits (distinct `match_name` after filtering). Ours is the more conservative denominator. |
+| `n_metag` | Denominator: number of metagenomes = number of `SRR*_k<ksize>.csv` files, **including metagenomes with no hits**. Replaces `n_srr`. | Same name, but pancoding-core counts only metagenomes *with* hits (distinct `match_name` after filtering). Ours is the more conservative denominator. |
 | `n_present` | Number of distinct metagenomes a taxon is found in (at a given `min_ih`). | No name; pancoding-core counts rows (`pl.len()`), not distinct metagenomes. Distinct is required here because several genomes can share one species. |
 | `freq` | Prevalence of a taxon: `n_present / n_metag`, from 0 to 1. Called "prevalence" in prose and plot titles. | `freq` (script, 0–1); `p_gtdb` / `p_mags` (notebook, 0–100). |
 | `min_freq` | Prevalence cutoff. A taxon with `freq >= min_freq` is **core**. | `--min-frequency` (script), `FREQ_THRESHOLD` (notebook). |
@@ -57,6 +58,8 @@ library(arrow)   # install.packages("arrow") if missing; parquet loads much fast
 ## Parameters
 
 ```{r params}
+ksize <- 21          # k-mer size of the manysearch outputs to use (SRR..._k21.csv)
+
 # build (slim hits table)
 build_min_ih <- 3    # smallest min_ih any analysis will use; rows below this are dropped at build
 min_metag    <- 3    # genome must have >= build_min_ih in at least this many metagenomes
@@ -75,13 +78,13 @@ stopifnot(all(min_ih_cuts >= build_min_ih),
 
 in_dir    <- "../manysearch"
 out_dir   <- "./core_prevalence"
-hits_file <- file.path(in_dir, sprintf("manysearch_min_ih%d_min_metag%d.parquet",
-                                       build_min_ih, min_metag))
+hits_file <- file.path(in_dir, sprintf("manysearch_k%d_min_ih%d_min_metag%d.parquet",
+                                       ksize, build_min_ih, min_metag))
 
-srr_files <- list.files(in_dir, pattern = "^SRR.*\\.csv$", full.names = TRUE)
+srr_files <- list.files(in_dir, pattern = sprintf("^SRR.*_k%d\\.csv$", ksize), full.names = TRUE)
 n_metag   <- length(srr_files)   # denominator: every metagenome, even ones with no hits
 
-cat(n_metag, "SRR csvs in", in_dir, "\n")
+cat(n_metag, sprintf("SRR*_k%d csvs in", ksize), in_dir, "\n")
 cat("Build:     min_ih >=", build_min_ih, "in >=", min_metag, "metagenomes\n")
 cat("min_ih:   ", paste(min_ih_cuts, collapse = ", "), "\n")
 cat("min_freq: ", paste(min_freq_cuts, collapse = ", "), "\n")
@@ -90,7 +93,7 @@ cat("Levels:   ", paste(levels, collapse = ", "), "\n")
 
 ## 1. Build the slim hits table (slow, only when stale)
 
-Rebuilt if the parquet file is missing, or if any `SRR*.csv` is newer than it. Changing `build_min_ih` or `min_metag` changes the file name, which also triggers a rebuild. Deleting an SRR does not trigger one, so `touch ../manysearch/SRR*.csv` afterward.
+Rebuilt if the parquet file is missing, or if any `SRR*_k<ksize>.csv` is newer than it. Changing `ksize`, `build_min_ih` or `min_metag` changes the file name, which also triggers a rebuild. Deleting an SRR does not trigger one, so `touch ../manysearch/SRR*_k21.csv` afterward.
 
 Each SRR CSV is read once, only 3 columns, and filtered right away. Only the small filtered pieces are held in memory.
 
@@ -241,7 +244,7 @@ hits %>% count(ih_bin = cut(intersect_hashes, c(build_min_ih - 1, 9, 19, 49, 74,
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
 calc_params <- tibble(
-  n_metag, build_min_ih, min_metag,
+  ksize, n_metag, build_min_ih, min_metag,
   min_ih_cuts   = paste(min_ih_cuts, collapse = ";"),
   min_freq_cuts = paste(min_freq_cuts, collapse = ";"),
   levels        = paste(levels, collapse = ";"),

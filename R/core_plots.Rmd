@@ -12,9 +12,9 @@ requires (from `core_calculations.Rmd`):
   `./core_prevalence/core_counts.csv`
   `./core_prevalence/calc_params.csv`
 generates:
-  `./plots/A_core_species_by_prevalence.png`
-  `./plots/B_core_genera_by_prevalence.png`
-  `./plots/C_core_species_by_min_ih.png`
+  `./plots/k21_A_core_species_by_prevalence.png`
+  `./plots/k21_B_core_genera_by_prevalence.png`
+  `./plots/k21_C_core_species_by_min_ih.png`
 
 ## Glossary
 
@@ -22,10 +22,11 @@ Terms follow `dib-lab/2026-pancoding-core` where possible. See `core_calculation
 
 | Term | Meaning here | pancoding-core equivalent / difference |
 |---|---|---|
+| `ksize` | k-mer size of the manysearch outputs used (k21 for now). Shown in each subtitle and PNG name. | sourmash `-k`. |
 | `match_name` / metagenome | One SRR accession. | "metagenome" (script), "accession" (notebook). |
 | `min_ih` | Minimum `intersect_hashes` for a hit to count. Replaces "gate". | `--min-intersect`, `INTERSECT_THRESHOLD`. |
 | `min_metag` | Build-time filter: a genome must have ≥ 3 ih in ≥ 3 metagenomes to be kept at all. It shrinks the working file and can't change core at the cutoffs used. | Not used. |
-| `n_metag` | Number of metagenomes = number of `SRR*.csv` files, including ones with no hits. | Same name, but pancoding-core counts only metagenomes with hits. |
+| `n_metag` | Number of metagenomes = number of `SRR*_k<ksize>.csv` files, including ones with no hits. | Same name, but pancoding-core counts only metagenomes with hits. |
 | `n_present` | Distinct metagenomes a taxon is found in. | Not named; they count rows. |
 | `freq` / prevalence | `n_present / n_metag` (0–1). "Prevalence" in titles and axis labels. | `freq` (script), `p_gtdb`/`p_mags` (notebook, %). |
 | `min_freq` | Prevalence cutoff; taxa with `freq >= min_freq` are **core**. | `--min-frequency`, `FREQ_THRESHOLD`. |
@@ -57,7 +58,7 @@ pct <- \(x) paste0(signif(x * 100, 3), "%")
 
 # saves a plot as a PNG and reports the path
 save_png <- function(p, name) {
-  f <- file.path(plot_dir, name)
+  f <- file.path(plot_dir, sprintf("k%d_%s", ksize, name))
   ggsave(f, p, width = png_width, height = png_height, dpi = png_dpi)
   cat(sprintf('"%s" saved\n', normalizePath(f)))
 }
@@ -78,6 +79,7 @@ core_counts <- read_csv(counts_file, show_col_types = FALSE,
                                          min_freq = "d", n_core = "i"))
 calc_params <- read_csv(params_file, col_types = cols(.default = "c"))
 
+ksize     <- as.integer(calc_params$ksize)
 n_metag   <- as.integer(calc_params$n_metag)
 min_metag <- as.integer(calc_params$min_metag)
 
@@ -89,7 +91,7 @@ if (file.exists(src) &&
 }
 
 cat("Calculations run:", calc_params$computed, "\n")
-cat("n_metag:", n_metag, "| min_metag:", min_metag, "\n")
+cat("ksize:", ksize, "| n_metag:", n_metag, "| min_metag:", min_metag, "\n")
 cat("min_ih:  ", calc_params$min_ih_cuts, "\n")
 cat("min_freq:", calc_params$min_freq_cuts, "\n")
 ```
@@ -98,7 +100,7 @@ cat("min_freq:", calc_params$min_freq_cuts, "\n")
 
 - **input files:** the number of core taxa for every combination of intersect-hash cutoff, prevalence cutoff, and level (species or genus), from `core_calculations.Rmd`
 - **input file names:** `./core_prevalence/core_counts.csv`, `./core_prevalence/calc_params.csv`
-- **plot attributes:** grouped bar chart, total core species (y) by prevalence cutoff `min_freq` (x), one bar per `min_ih` cutoff within each group. The count is labeled above each bar. Saved as `./plots/A_core_species_by_prevalence.png`.
+- **plot attributes:** grouped bar chart, total core species (y) by prevalence cutoff `min_freq` (x), one bar per `min_ih` cutoff within each group. The count is labeled above each bar. Saved as `./plots/k21_A_core_species_by_prevalence.png`.
 
 ```{r plot-a}
 plot_a_data <- core_counts %>%
@@ -115,7 +117,7 @@ plot_a <- ggplot(plot_a_data, aes(x = factor(min_freq), y = n_core, fill = min_i
   labs(x = "Minimum prevalence (% of metagenomes)", y = "Core species",
        fill = "min_ih",
        title = "Core species by prevalence cutoff",
-       subtitle = sprintf("Strict only, one bar per min_ih cutoff | n_metag = %d", n_metag)) +
+       subtitle = sprintf("Strict only, one bar per min_ih cutoff | k%d | n_metag = %d", ksize, n_metag)) +
   theme_minimal(base_size = 12) +
   theme(panel.grid.major.x = element_blank())
 
@@ -127,7 +129,7 @@ save_png(plot_a, "A_core_species_by_prevalence.png")
 
 - **input files:** the number of core taxa for every combination of intersect-hash cutoff, prevalence cutoff, and level (species or genus), from `core_calculations.Rmd`
 - **input file names:** `./core_prevalence/core_counts.csv`, `./core_prevalence/calc_params.csv`
-- **plot attributes:** grouped bar chart, total core genera (y) by prevalence cutoff `min_freq` (x), one bar per `min_ih` cutoff within each group. The count is labeled above each bar. Saved as `./plots/B_core_genera_by_prevalence.png`.
+- **plot attributes:** grouped bar chart, total core genera (y) by prevalence cutoff `min_freq` (x), one bar per `min_ih` cutoff within each group. The count is labeled above each bar. Saved as `./plots/k21_B_core_genera_by_prevalence.png`.
 
 ```{r plot-b}
 plot_b_data <- core_counts %>%
@@ -144,7 +146,7 @@ plot_b <- ggplot(plot_b_data, aes(x = factor(min_freq), y = n_core, fill = min_i
   labs(x = "Minimum prevalence (% of metagenomes)", y = "Core genera",
        fill = "min_ih",
        title = "Core genera by prevalence cutoff",
-       subtitle = sprintf("Strict only, one bar per min_ih cutoff | n_metag = %d", n_metag)) +
+       subtitle = sprintf("Strict only, one bar per min_ih cutoff | k%d | n_metag = %d", ksize, n_metag)) +
   theme_minimal(base_size = 12) +
   theme(panel.grid.major.x = element_blank())
 
@@ -156,7 +158,7 @@ save_png(plot_b, "B_core_genera_by_prevalence.png")
 
 - **input files:** the number of core taxa for every combination of intersect-hash cutoff, prevalence cutoff, and level (species or genus), from `core_calculations.Rmd`
 - **input file names:** `./core_prevalence/core_counts.csv`, `./core_prevalence/calc_params.csv`
-- **plot attributes:** line chart, total core species (y) by `min_ih` cutoff (x), one line per prevalence cutoff `min_freq`. Darker lines are stricter prevalence cutoffs. Saved as `./plots/C_core_species_by_min_ih.png`.
+- **plot attributes:** line chart, total core species (y) by `min_ih` cutoff (x), one line per prevalence cutoff `min_freq`. Darker lines are stricter prevalence cutoffs. Saved as `./plots/k21_C_core_species_by_min_ih.png`.
 
 ```{r plot-c}
 plot_c_data <- core_counts %>%
@@ -171,7 +173,7 @@ plot_c <- ggplot(plot_c_data, aes(x = factor(min_ih), y = n_core,
   labs(x = "min_ih (minimum intersect hashes)", y = "Core species",
        color = "Prevalence cutoff",
        title = "Core species by intersect-hash cutoff",
-       subtitle = sprintf("Strict only, one line per prevalence cutoff | n_metag = %d", n_metag)) +
+       subtitle = sprintf("Strict only, one line per prevalence cutoff | k%d | n_metag = %d", ksize, n_metag)) +
   theme_minimal(base_size = 12)
 
 plot_c

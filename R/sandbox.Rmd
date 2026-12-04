@@ -52,8 +52,9 @@ in_dir  <- "../manysearch"
 in_file <- file.path(in_dir, sprintf("manysearch_gate%d_recov%d.csv",
                                      build_gate_ih_min, build_recov_ih_min))
 
+ksize <- 21  # k-mer size of the manysearch outputs (SRR..._k21.csv); k31 not used yet
 # denominator = all metagenomes, even ones with no hits
-n_srr <- length(list.files(in_dir, pattern = "^SRR.*\\.csv$"))
+n_srr <- length(list.files(in_dir, pattern = sprintf("^SRR.*_k%d\\.csv$", ksize)))
 ```
 
 ## 1. Load the recovery CSV

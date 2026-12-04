@@ -14,7 +14,7 @@ in
 `manysearch_gate3_recov1` means "any 3 saves all 1". A reference genome with ≥ 3 intersect hashes (`ih`) in any one metagenome is eligible for recovery. Every one of its hits is then kept down to 1 ih, in every metagenome.
 
 ### Rebuild rule
-An output is rebuilt if it's missing, or if any `SRR*.csv` in `../manysearch/` is newer than it. Very snakemake inspired, very chic. A new SRR triggers a rebuild, and so does `touch ../manysearch/SRR*.csv`. Deleting an SRR does not, so touch the rest afterward.
+An output is rebuilt if it's missing, or if any `SRR*_k21.csv` in `../manysearch/` is newer than it. Very snakemake inspired, very chic. A new SRR triggers a rebuild, and so does `touch ../manysearch/SRR*_k21.csv`. Deleting an SRR does not, so touch the rest afterward.
 
 ## Parameters
 `gate_ih_min`: Reference genomes that meet the `gate_ih_min` threshold in ANY one metagenome are eligible for recovery in every metagenome.
@@ -33,9 +33,10 @@ gate_ih_min  <- 3  # "any 3": ref genomes with >= this many ih in ANY one metage
 recov_ih_min <- 1  # "saves all 1": hits from genomes eligible for recovery are kept at >= this many ih
 
 in_dir <- "../manysearch"
+ksize <- 21  # k-mer size of the manysearch outputs (SRR..._k21.csv); k31 not used yet
 tag    <- sprintf("gate%d_recov%d", gate_ih_min, recov_ih_min)
 
-files <- list.files(in_dir, pattern = "^SRR.*\\.csv$", full.names = TRUE) # finds input files
+files <- list.files(in_dir, pattern = sprintf("^SRR.*_k%d\\.csv$", ksize), full.names = TRUE) # finds input files
 n_srr <- length(files) # counts those input files
 
 # outputs

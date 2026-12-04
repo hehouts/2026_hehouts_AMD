@@ -46,8 +46,9 @@ in_file <- file.path(in_dir, sprintf("manysearch_gate%d_recov%d.csv",
                                      build_gate_ih_min, build_recov_ih_min))
 out_dir <- "./core_prevalence"
 
+ksize <- 21  # k-mer size of the manysearch outputs (SRR..._k21.csv); k31 not used yet
 # denominator = all metagenomes, even ones with no hits
-n_srr <- length(list.files(in_dir, pattern = "^SRR.*\\.csv$"))
+n_srr <- length(list.files(in_dir, pattern = sprintf("^SRR.*_k%d\\.csv$", ksize)))
 
 cat(sprintf("Build CSV:  gate %d, recovery %d\n", build_gate_ih_min, build_recov_ih_min))
 cat("Gates:     ", paste(gate_cuts, collapse = ", "), sprintf("ih in >= %d metagenome(s)\n", gate_min_srr))
