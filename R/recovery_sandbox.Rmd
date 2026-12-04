@@ -1,0 +1,260 @@
+---
+title: "AMD core microbes, recovery sandbox"
+date: "2026-12-04"
+output: html_document
+---
+
+# Recovery sandbox
+
+Brings back the "recovered" method from the old sandbox (`sandbox/02_core_prevalence.Rmd`, `sandbox/03_core_prevalence_plot.Rmd`), rebuilt on top of the current pipeline (`core_calculations.Rmd`).
+
+**Strict only** (what `core_plots.Rmd` shows): a hit counts only if `intersect_hashes >= min_ih`.
+
+**Recovered**: `min_ih` becomes a **gate**. A genome passes the gate if it has `>= gate_ih` in at least `gate_min_srr` metagenomes. For genomes that pass, hits down to `recov_ih` also count. So a genome confidently seen somewhere gets credit for weaker hits elsewhere; genomes that never pass the gate get nothing.
+
+requires (from `core_calculations.Rmd`):
+  `../manysearch/manysearch_k<ksize>_min_ih<build_min_ih>.rds` (slim hits table, one per ksize)
+generates:
+  `./recovery/recovery_prevalence.csv`
+  `./recovery/recovery_counts.csv`
+  `./plots/R1_core_species_strict_vs_recovered.png`
+  `./plots/R2_species_recovery_gain.png`
+
+**Recovery floor:** the slim hits table only keeps hits with `>= build_min_ih` (3), so `recov_ih` can't go below 3 here. The old sandbox used `recov_ih = 1`, from a build CSV that kept 1–2 ih hits. To try 1, rebuild the slim table with `build_min_ih <- 1` in `core_calculations.Rmd` (much bigger file).
+
+```{r setup, message = FALSE, warning = FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+```
+
+## Parameters
+
+```{r params}
+ksizes       <- c(21)          # c(21, 31) once k31 is built
+build_min_ih <- 3              # must match the slim hits file name from core_calculations.Rmd
+
+gate_cuts     <- c(10, 20, 50, 75)                 # gate_ih values
+recov_cuts    <- c(3, 10)                          # recov_ih values (only pairs with recov < gate are run)
+gate_min_srr  <- 3                                 # metagenomes that must pass the gate (1 = any one)
+min_freq_cuts <- c(0.80, 0.85, 0.90, 0.95, 0.999)  # prevalence thresholds
+levels        <- c("species", "genus")
+
+# focal settings for the gain table and plot R2
+focal_gate  <- 20
+focal_recov <- 3
+focal_freq  <- 0.90
+
+stopifnot(all(recov_cuts >= build_min_ih),
+          focal_gate %in% gate_cuts, focal_recov %in% recov_cuts, focal_recov < focal_gate)
+
+in_dir   <- "../manysearch"
+out_dir  <- "./recovery"
+plot_dir <- "./plots"
+dir.create(out_dir,  showWarnings = FALSE)
+dir.create(plot_dir, showWarnings = FALSE)
+
+level_col <- c(species = "species_name", genus = "genus_name")
+
+# colors, same palette as core_plots.Rmd
+pal <- c("#ffce1b", "#b56036", "#ae4e58", "#914c71", "#684f79", "#424e6e", "#2f4858")
+col_strict <- "#914c71"
+col_recov  <- pal[1]
+col_strip  <- pal[7]
+pct <- \(x) paste0(signif(x * 100, 3), "%")
+```
+
+## 1. Prevalence, strict and recovered, per ksize
+
+Same per-ksize structure as `core_calculations.Rmd`: each ksize has its own hits and `n_metag`, and the big table is dropped before the next ksize.
+
+```{r per-ksize}
+prev_by_k <- list()
+
+for (ksize in ksizes) {
+  cat("\n==================== k", ksize, " ====================\n", sep = "")
+
+  hits_file <- file.path(in_dir, sprintf("manysearch_k%d_min_ih%d.rds", ksize, build_min_ih))
+  if (!file.exists(hits_file)) stop('"', hits_file, '" not found. Run core_calculations.Rmd first.')
+  n_metag <- length(list.files(in_dir, pattern = sprintf("^SRR.*_k%d\\.csv$", ksize)))
+
+  hits <- readRDS(hits_file)
+  genome_key <- tibble(query_name = unique(hits$query_name)) %>%
+    mutate(species_name = word(str_trim(query_name), 2, 3),
+           genus_name   = word(str_trim(query_name), 2))
+  hits <- left_join(hits, genome_key, by = "query_name")
+  cat(format(nrow(hits), big.mark = ","), "hits,", nrow(genome_key), "genomes, n_metag =", n_metag, "\n")
+
+  # genomes that pass each gate: >= gate ih in >= gate_min_srr metagenomes
+  eligible <- map(set_names(gate_cuts), \(g)
+    hits %>%
+      filter(intersect_hashes >= g) %>%
+      distinct(query_name, match_name) %>%
+      count(query_name) %>%
+      filter(n >= gate_min_srr) %>%
+      pull(query_name))
+  for (g in gate_cuts) cat(sprintf("gate %2d: %d genomes pass\n", g, length(eligible[[as.character(g)]])))
+
+  # one prevalence table for a set of hits
+  prev_of <- function(d, lev) {
+    d %>%
+      distinct(taxon = .data[[level_col[[lev]]]], match_name) %>%
+      count(taxon, name = "n_present") %>%
+      mutate(freq = n_present / n_metag)
+  }
+
+  specs <- bind_rows(
+    expand_grid(gate_ih = gate_cuts, recov_ih = NA_real_, method = "strict only"),
+    expand_grid(gate_ih = gate_cuts, recov_ih = recov_cuts, method = "recovered") %>%
+      filter(recov_ih < gate_ih)
+  ) %>% crossing(level = levels)
+
+  prev_by_k[[as.character(ksize)]] <- specs %>%
+    pmap(\(gate_ih, recov_ih, method, level) {
+      d <- if (method == "strict only") {
+        filter(hits, intersect_hashes >= gate_ih)
+      } else {
+        filter(hits, query_name %in% eligible[[as.character(gate_ih)]], intersect_hashes >= recov_ih)
+      }
+      prev_of(d, level) %>%
+        mutate(ksize = ksize, level = level, method = method, gate_ih = gate_ih, recov_ih = recov_ih)
+    }) %>%
+    list_rbind()
+
+  rm(hits, genome_key, eligible)
+  invisible(gc())
+}
+
+recovery_prevalence <- bind_rows(prev_by_k) %>%
+  select(ksize, level, method, gate_ih, recov_ih, taxon, n_present, freq)
+rm(prev_by_k)
+
+recovery_prevalence %>% count(ksize, level, method, gate_ih, recov_ih, name = "n_taxa") %>% print(n = Inf)
+```
+
+## 2. Core counts, strict vs recovered
+
+```{r counts}
+recovery_counts <- recovery_prevalence %>%
+  crossing(min_freq = min_freq_cuts) %>%
+  group_by(ksize, level, method, gate_ih, recov_ih, min_freq) %>%
+  summarize(n_core = sum(freq >= min_freq), .groups = "drop")
+
+# check: recovery only adds hits, so recovered core should never be smaller than strict
+check <- recovery_counts %>%
+  filter(method == "recovered") %>%
+  left_join(filter(recovery_counts, method == "strict only") %>% select(ksize, level, gate_ih, min_freq, n_strict = n_core),
+            by = c("ksize", "level", "gate_ih", "min_freq")) %>%
+  filter(n_core < n_strict)
+if (nrow(check) > 0) {
+  cat("Recovered core smaller than strict in", nrow(check), "rows (genomes below gate_min_srr lose strict hits):\n")
+  print(check)
+}
+
+recovery_counts %>%
+  filter(level == "species", min_freq == focal_freq) %>%
+  mutate(series = if_else(method == "strict only", "strict", paste0("recov ", recov_ih))) %>%
+  select(ksize, gate_ih, series, n_core) %>%
+  pivot_wider(names_from = series, values_from = n_core) %>%
+  print(n = Inf)
+```
+
+## 3. Recovery gain at the focal settings
+
+Per species: prevalence with recovery minus strict prevalence, at `focal_gate` / `focal_recov`. A full join keeps species found only by strict, so negative gains show up too (genomes that meet the gate in fewer than `gate_min_srr` metagenomes are not eligible for recovery).
+
+```{r gain}
+gain <- recovery_prevalence %>%
+  filter(level == "species", gate_ih == focal_gate,
+         method == "strict only" | recov_ih == focal_recov) %>%
+  select(ksize, taxon, method, freq) %>%
+  pivot_wider(names_from = method, values_from = freq, values_fill = 0) %>%
+  rename(freq_strict = `strict only`, freq_recovered = recovered) %>%
+  mutate(gain = freq_recovered - freq_strict,
+         status = case_when(freq_strict >= focal_freq                           ~ "core either way",
+                            freq_recovered >= focal_freq                        ~ "core only with recovery",
+                            TRUE                                                ~ "not core")) %>%
+  arrange(ksize, desc(gain))
+
+gain %>% count(ksize, status) %>% print()
+gain %>% filter(status == "core only with recovery") %>% print(n = Inf)
+```
+
+## 4. Write output files
+
+```{r write}
+outputs <- list("recovery_prevalence.csv" = recovery_prevalence,
+                "recovery_counts.csv"     = recovery_counts)
+for (f in names(outputs)) {
+  p <- file.path(out_dir, f)
+  write_csv(outputs[[f]], p)
+  cat(sprintf('"%s" written\n', normalizePath(p)))
+}
+```
+
+## Plot R1: Core species, strict vs recovered, one panel per gate
+
+- x = prevalence threshold, height = number of core species, strict and each recovery threshold dodged. One row per ksize, one column per gate.
+
+```{r plot-r1, fig.width = 12, fig.height = 5}
+r1_data <- recovery_counts %>%
+  filter(level == "species") %>%
+  mutate(series = if_else(method == "strict only", "strict", paste0("recov ", recov_ih)),
+         series = factor(series, levels = c("strict", paste0("recov ", sort(recov_cuts, decreasing = TRUE)))),
+         min_freq = factor(min_freq))
+
+r1_fill <- setNames(c(col_strict, pal[seq_along(recov_cuts)]), levels(r1_data$series))
+
+plot_r1 <- ggplot(r1_data, aes(x = min_freq, y = n_core, fill = series)) +
+  geom_col(position = position_dodge(width = 0.85, preserve = "single"), width = 0.8) +
+  scale_fill_manual(values = r1_fill, name = NULL) +
+  scale_x_discrete(labels = \(x) pct(as.numeric(x))) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
+  facet_grid(ksize ~ gate_ih, labeller = labeller(ksize = \(x) paste0("k", x), gate_ih = label_both)) +
+  labs(x = "Minimum prevalence (% of metagenomes)", y = "Core species",
+       title = "R1: Core Species, Strict vs Recovered",
+       subtitle = sprintf("gate passed in >= %d metagenomes", gate_min_srr)) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "top",
+        strip.text = element_text(face = "bold", color = col_strip),
+        panel.grid.major.x = element_blank(),
+        axis.text.x = element_text(angle = 45, hjust = 1))
+
+plot_r1
+ggsave(file.path(plot_dir, "R1_core_species_strict_vs_recovered.png"), plot_r1, width = 12, height = 5, dpi = 300)
+```
+
+## Plot R2: Species gained by recovery
+
+- Species near the focal prevalence threshold: strict prevalence (dot) to recovered prevalence (arrow head), at `focal_gate` / `focal_recov`. Dashed line = `focal_freq`.
+
+```{r plot-r2, fig.width = 9, fig.height = 9}
+# species within this band below focal_freq (strict), or that cross it with recovery
+r2_band <- 0.15
+
+r2_data <- gain %>%
+  filter(freq_recovered >= focal_freq - r2_band) %>%
+  group_by(ksize) %>%
+  slice_max(freq_recovered, n = 40, with_ties = FALSE) %>%
+  ungroup() %>%
+  mutate(taxon = fct_reorder(str_remove(taxon, "^s__"), freq_recovered))
+
+plot_r2 <- ggplot(r2_data, aes(y = taxon)) +
+  geom_vline(xintercept = focal_freq, linetype = "dashed", color = "grey50") +
+  geom_segment(aes(x = freq_strict, xend = freq_recovered, yend = taxon, color = status),
+               arrow = arrow(length = unit(0.15, "cm")), linewidth = 0.6) +
+  geom_point(aes(x = freq_strict, color = status), size = 1.8) +
+  scale_color_manual(values = c("core either way" = col_strict,
+                                "core only with recovery" = pal[2],
+                                "not core" = "grey60"), name = NULL) +
+  scale_x_continuous(labels = scales::percent) +
+  facet_wrap(~ ksize, labeller = \(x) lapply(x, \(k) paste0("k", k))) +
+  labs(x = "Prevalence (% of metagenomes)", y = NULL,
+       title = "R2: Species Gained by Recovery",
+       subtitle = sprintf("gate %d, recovery %d, threshold %s", focal_gate, focal_recov, pct(focal_freq))) +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "top",
+        strip.text = element_text(face = "bold", color = col_strip))
+
+plot_r2
+ggsave(file.path(plot_dir, "R2_species_recovery_gain.png"), plot_r2, width = 9, height = 9, dpi = 300)
+```

@@ -31,7 +31,7 @@ Terms follow `dib-lab/2026-pancoding-core` where possible. See `core_calculation
 | `n_metag` | Number of metagenomes = number of `SRR*_k<ksize>.csv` files, including ones with no hits. Separate for each ksize. | Same name, but pancoding-core counts only metagenomes with hits. |
 | `n_present` | Distinct metagenomes a taxon is found in. | Not named; they count rows. |
 | `freq` / prevalence | `n_present / n_metag` (0–1). "Prevalence" in titles and axis labels. | `freq` (script), `p_gtdb`/`p_mags` (notebook, %). |
-| `min_freq` | Prevalence cutoff; taxa with `freq >= min_freq` are **core**. | `--min-frequency`, `FREQ_THRESHOLD`. |
+| `min_freq` | Prevalence threshold; taxa with `freq >= min_freq` are **core**. | `--min-frequency`, `FREQ_THRESHOLD`. |
 | `species_name` / `genus_name` | Words 2–3 / word 2 of `query_name`. | `species_name` (same); genus not used. |
 | `method` | Always `"strict only"` for now (every hit must meet `min_ih`); `"recovered"` will return later. | Not used. |
 
@@ -64,7 +64,7 @@ col_recov <- pal[5]
 # panel headers
 col_strip <- pal[7]
 
-# x-axis labels for prevalence cutoffs, e.g. 0.999 -> "99.9%"
+# x-axis labels for prevalence thresholds, e.g. 0.999 -> "99.9%"
 pct <- \(x) paste0(signif(x * 100, 3), "%")
 
 # saves a plot as a PNG and reports the path
@@ -117,23 +117,23 @@ cat("min_ih:  ", calc_params$min_ih_cuts[1], "\n")
 cat("min_freq:", calc_params$min_freq_cuts[1], "\n")
 ```
 
-## Plot A: Core taxa by prevalence cutoff, k21 vs k31, one panel per min_ih
+## Plot A: Core taxa by prevalence threshold, k21 vs k31, one panel per min_ih
 
-- **input files:** the number of core taxa for every combination of intersect-hash cutoff, prevalence cutoff, and level (species or genus), from `core_calculations.Rmd`
+- **input files:** the number of core taxa for every combination of intersect hash threshold, prevalence threshold, and level (species or genus), from `core_calculations.Rmd`
 - **input file names:** `./core_prevalence/core_counts.csv`, `./core_prevalence/calc_params.csv`
-- **plot attributes:** bar chart, strict only. One panel per `min_ih` cutoff (side by side, shared y-axis). Within a panel, x = prevalence cutoff (`plot_cuts`), height = number of core taxa, k21 and k31 bars dodged (k21 lighter, k31 solid). Counts rotated vertical: white at the base of the bar, or black on top of the bar when below `label_split`. y-axis capped at `y_max`.
+- **plot attributes:** bar chart, strict only. One panel per `min_ih` threshold (side by side, shared y-axis). Within a panel, x = prevalence threshold (`plot_cuts`), height = number of core taxa, k21 and k31 bars dodged (k21 lighter, k31 solid). Counts rotated vertical: white at the base of the bar, or black on top of the bar when below `label_split`. y-axis capped at `y_max`.
   - A1 species (`col_species`), A2 genus (`col_genus`)
   - A1z, A2z: zoomed copies, without `zoom_drop_ih`, y-axis capped at `zoom_y_max`
   - saved as `./plots/A<n>_core_<level>.png` and `./plots/A<n>z_core_<level>_zoom.png`
 
 ```{r plot-a-function}
-# prevalence cutoffs on the x axis
+# prevalence thresholds on the x axis
 plot_cuts <- c(0.90, 0.95, 0.999)
 
 # y-axis limit (NA = fit the data)
 y_max <- 200
 
-# zoomed plots: min_ih cutoffs left out, and y-axis limit
+# zoomed plots: min_ih thresholds left out, and y-axis limit
 zoom_drop_ih <- 3
 zoom_y_max   <- 50
 
@@ -154,7 +154,7 @@ a_height <- 5
 
 # draws one A plot: core taxa (y) by min_freq (x), k21 and k31 dodged, one panel per min_ih
 # zoom = TRUE drops zoom_drop_ih and caps the y-axis at zoom_y_max
-plot_core_by_k <- function(lvl, fill_col, zoom = FALSE, subtitle = NULL) {
+plot_core_by_k <- function(tag, lvl, fill_col, zoom = FALSE, subtitle = NULL) {
   d <- core_counts %>%
     filter(level == lvl, method == "strict only",
            !(zoom & min_ih %in% zoom_drop_ih),
@@ -165,7 +165,7 @@ plot_core_by_k <- function(lvl, fill_col, zoom = FALSE, subtitle = NULL) {
   if (length(missing) > 0) warning("plot_cuts not in core_counts.csv: ", paste(missing, collapse = ", "))
   if (nrow(d) == 0) stop(sprintf("No rows for level = %s", lvl))
 
-  title <- sprintf("Core %s by Prevalence Threshold%s",
+  title <- sprintf("%s: Core %s by Prevalence Threshold%s", tag,
                    if (lvl == "genus") "Genera" else "Species", if (zoom) ", zoom" else "")
 
   ggplot(d, aes(x = min_freq, y = n_core, alpha = k, group = k)) +
@@ -201,7 +201,7 @@ save_a <- function(p, name) {
 ### A1: species
 
 ```{r plot-a1}
-plot_a1 <- plot_core_by_k("species", col_species)
+plot_a1 <- plot_core_by_k("A1", "species", col_species)
 plot_a1
 save_a(plot_a1, "A1_core_species.png")
 ```
@@ -209,7 +209,7 @@ save_a(plot_a1, "A1_core_species.png")
 ### A2: genus
 
 ```{r plot-a2}
-plot_a2 <- plot_core_by_k("genus", col_genus)
+plot_a2 <- plot_core_by_k("A2", "genus", col_genus)
 plot_a2
 save_a(plot_a2, "A2_core_genus.png")
 ```
@@ -217,7 +217,7 @@ save_a(plot_a2, "A2_core_genus.png")
 ### A1z: species, zoom
 
 ```{r plot-a1z}
-plot_a1z <- plot_core_by_k("species", col_species, zoom = TRUE,
+plot_a1z <- plot_core_by_k("A1z", "species", col_species, zoom = TRUE,
                            subtitle = "inspect min_ih 20, 90% prev")
 plot_a1z
 save_a(plot_a1z, "A1z_core_species_zoom.png")
@@ -226,21 +226,21 @@ save_a(plot_a1z, "A1z_core_species_zoom.png")
 ### A2z: genus, zoom
 
 ```{r plot-a2z}
-plot_a2z <- plot_core_by_k("genus", col_genus, zoom = TRUE)
+plot_a2z <- plot_core_by_k("A2z", "genus", col_genus, zoom = TRUE)
 plot_a2z
 save_a(plot_a2z, "A2z_core_genus_zoom.png")
 ```
 
-## Plot C: Core taxa by intersect-hash cutoff
+## Plot C: Core taxa by intersect hash threshold
 
-- **input files:** the number of core taxa for every combination of intersect-hash cutoff, prevalence cutoff, and level (species or genus), from `core_calculations.Rmd`
+- **input files:** the number of core taxa for every combination of intersect hash threshold, prevalence threshold, and level (species or genus), from `core_calculations.Rmd`
 - **input file names:** `./core_prevalence/core_counts.csv`, `./core_prevalence/calc_params.csv`
-- **plot attributes:** line chart, total core taxa (y) by `min_ih` cutoff (x), one line per prevalence cutoff `min_freq`, without `c_drop_ih`, y-axis pseudo-log. Darker lines are stricter prevalence cutoffs. One panel per ksize, stacked, shared y-axis. Panel background is a light tint (`c_bg_alpha`) of the level color.
+- **plot attributes:** line chart, total core taxa (y) by `min_ih` threshold (x), one line per prevalence threshold `min_freq`, without `c_drop_ih`, y-axis pseudo-log. Darker lines are stricter prevalence thresholds. One panel per ksize, stacked, shared y-axis. Panel background is a light tint (`c_bg_alpha`) of the level color.
   - C1 species (`col_species` background), C2 genus (`col_genus` background)
   - saved as `./plots/C<n>_core_<level>_by_min_ih.png`
 
 ```{r plot-c-function}
-# min_ih cutoffs left out of plot C
+# min_ih thresholds left out of plot C
 c_drop_ih <- 3
 
 # y-axis breaks; the axis is pseudo-log (log-like above ~5, linear near 0) so 0 counts still show
@@ -252,8 +252,8 @@ c_bg_alpha <- 0.08
 # subtitle on both C plots
 c_subtitle <- "observation: no obvious threshold"
 
-# draws one C plot: core taxa (y) by min_ih (x), one line per prevalence cutoff, one panel per ksize
-plot_core_by_ih <- function(lvl, bg_col) {
+# draws one C plot: core taxa (y) by min_ih (x), one line per prevalence threshold, one panel per ksize
+plot_core_by_ih <- function(tag, lvl, bg_col) {
   d <- core_counts %>%
     filter(level == lvl, method == "strict only", !min_ih %in% c_drop_ih) %>%
     mutate(prevalence = factor(pct(min_freq), levels = pct(sort(unique(min_freq)))))
@@ -266,8 +266,8 @@ plot_core_by_ih <- function(lvl, bg_col) {
     scale_y_continuous(trans = scales::pseudo_log_trans(sigma = 1, base = 10),
                        breaks = c_y_breaks) +
     labs(x = "min_ih (minimum intersect hashes)", y = sprintf("Core %s (log scale)", taxa),
-         color = "Prevalence cutoff",
-         title = sprintf("Core %s by intersect-hash cutoff", taxa),
+         color = "Prevalence threshold",
+         title = sprintf("%s: Core %s by intersect hash threshold", tag, taxa),
          subtitle = c_subtitle) +
     facet_wrap(~ k_label, ncol = 1) +   # one panel per ksize, stacked; y-axis shared (default)
     theme_minimal(base_size = 12) +
@@ -280,7 +280,7 @@ plot_core_by_ih <- function(lvl, bg_col) {
 ### C1: species
 
 ```{r plot-c1}
-plot_c1 <- plot_core_by_ih("species", col_species)
+plot_c1 <- plot_core_by_ih("C1", "species", col_species)
 plot_c1
 save_png(plot_c1, "C1_core_species_by_min_ih.png")
 ```
@@ -288,7 +288,7 @@ save_png(plot_c1, "C1_core_species_by_min_ih.png")
 ### C2: genus
 
 ```{r plot-c2}
-plot_c2 <- plot_core_by_ih("genus", col_genus)
+plot_c2 <- plot_core_by_ih("C2", "genus", col_genus)
 plot_c2
 save_png(plot_c2, "C2_core_genus_by_min_ih.png")
 ```
