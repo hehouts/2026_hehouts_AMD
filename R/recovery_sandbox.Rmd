@@ -25,7 +25,7 @@ generates:
   `./plots/R2p_species_recovery_gain_pval.png`               (p-value filtered, k21)
   `./plots/R2_k31_species_recovery_gain_allhits.png`         (no p-value filter)
 
-**P-value filter (`use_pval`):** before anything else, every hit gets a p-value: the chance of seeing at least that many shared hashes by random k-mer collision, given the query sketch size and the metagenome size (same test as `dib-lab/2026-pancoding-core/scripts/add-pvals-to-manysearch.py`). P-values are adjusted for the number of tests (every query × metagenome pair, not just the rows with hits), and hits with adjusted p above `pval_max` are dropped. The filtered results are kept **alongside** the unfiltered ones (`hits_used` column), and only for ksizes in `pval_ksizes`; plots with a `p` in their name (R1p, R2p) use the filtered hits, all others use all hits. At k21 it removes a lot (about 90% of hits in the first run, including some with hundreds of ih): with deep metagenomes and large pangenome sketches, many k21 matches are expected by chance. At k31 chance matches are about a million times less likely. It does not guard against hits from close relatives, only from chance.
+**P-value filter (`use_pval`):** before anything else, every hit gets a p-value: the chance of seeing at least that many shared hashes by random k-mer collision, given the query sketch size and the metagenome size (same test as `dib-lab/2026-pancoding-core/scripts/add-pvals-to-manysearch.py`). Hits with p above `pval_max` (1e-6) are dropped. With about 15 million genome × metagenome pairs tested at k21, a 1e-6 cutoff means roughly 15 hits in the whole dataset are expected to pass by chance. The filtered results are kept **alongside** the unfiltered ones (`hits_used` column), and only for ksizes in `pval_ksizes`; plots with a `p` in their name (R1p, R2p) use the filtered hits, all others use all hits. At k21 it removes a lot (about 90% of hits in a first run with a looser cutoff, including some with hundreds of ih): with deep metagenomes and large pangenome sketches, many k21 matches are expected by chance. At k31 chance matches are about a million times less likely. It does not guard against hits from close relatives, only from chance.
 
 **Recovery floor:** the slim hits table only keeps hits with `>= build_min_ih` (3), so `recov_ih` can't go below 3 here. The old sandbox used `recov_ih = 1`, from a build CSV that kept 1–2 ih hits. To try 1, rebuild the slim table with `build_min_ih <- 1` in `core_calculations.Rmd` (much bigger file).
 
@@ -41,7 +41,7 @@ ksizes       <- c(21, 31)      # each ksize is a separate analysis
 build_min_ih <- 3              # must match the slim hits file name from core_calculations.Rmd
 
 gate_cuts     <- c(10, 20, 50, 75)                 # gate_ih values
-recov_cuts    <- c(3, 10)                          # recov_ih values (only pairs with recov < gate are run)
+recov_cuts    <- c(3, 10, 20, 50)                  # recov_ih values (only pairs with recov < gate are run)
 gate_min_srr  <- 3                                 # metagenomes that must pass the gate (1 = any one)
 min_freq_cuts <- c(0.80, 0.85, 0.90, 0.95, 0.999)  # prevalence thresholds
 levels        <- c("species", "genus")
@@ -49,8 +49,7 @@ levels        <- c("species", "genus")
 # p-value filter on hits (applied to every method; see the note at the top)
 use_pval     <- TRUE
 pval_ksizes  <- c(21)     # ksizes the filter is applied to; k31 is off until the manifests have k31 sizes
-pval_adjust  <- "BH"      # "BH" (false discovery rate), "bonferroni", or "none" (fixed threshold, as in 04)
-pval_max     <- 0.01      # keep hits with adjusted p <= this (e.g. 0.01 for BH, 0.05 for bonferroni, 1e-6 for none)
+pval_max     <- 1e-6      # keep hits with p <= this (same cutoff as sandbox/04_strict_only_pval.Rmd)
 scaled       <- 1000      # sketch scaled value
 query_manifest <- "../manysearch/gtdb_manifest.csv"
 metag_manifest <- "../manysearch/metag_manifest.csv"
@@ -86,7 +85,7 @@ Same per-ksize structure as `core_calculations.Rmd`: each ksize has its own hits
 Every prevalence is computed twice, and tagged in the `hits_used` column:
 
 - `"all hits"`: every hit in the slim table (`>= build_min_ih`), no p-value filter. Every ksize.
-- `"p-value filtered"`: only hits with adjusted p `<= pval_max`. Only ksizes in `pval_ksizes` (k21 for now), and only if `use_pval` is TRUE.
+- `"p-value filtered"`: only hits with p `<= pval_max` (1e-6). Only ksizes in `pval_ksizes` (k21 for now), and only if `use_pval` is TRUE.
 
 The plots never mix the two: each plot says in its title and subtitle which one it uses.
 
@@ -138,7 +137,7 @@ prevalence_for <- function(hits, ksize, n_metag, hits_used) {
     list_rbind()
 }
 
-# keeps only hits with adjusted p <= pval_max
+# keeps only hits with p <= pval_max
 pval_filter <- function(hits, ksize, n_metag) {
   # manifests start with a "# SOURMASH-MANIFEST" line, hence skip = 1
   query_sizes <- read_csv(query_manifest, skip = 1, show_col_types = FALSE) %>%
@@ -159,12 +158,12 @@ pval_filter <- function(hits, ksize, n_metag) {
                  n_miss_m, metag_manifest, nrow(metag_sizes), ksize, ksize, ksize))
   }
 
-  # chance one query hash is in the metagenome by accident, then binomial upper tail
-  n_tests <- nrow(query_sizes) * n_metag   # every query x metagenome pair was tested
+  # r = chance that one hash of the query sketch is in the metagenome by accident:
+  #     2 (either strand) x 4^-k (chance a random k-mer equals a given one) x k-mers in the metagenome
+  # p  = chance of at least intersect_hashes accidental matches out of query_size tries (binomial upper tail)
   hits <- hits %>%
     mutate(r    = pmin(2 * 4^-ksize * metag_size * scaled, 1),
-           pval = pbinom(intersect_hashes - 1, query_size, r, lower.tail = FALSE),
-           padj = if (pval_adjust == "none") pval else p.adjust(pval, method = pval_adjust, n = n_tests))
+           pval = pbinom(intersect_hashes - 1, query_size, r, lower.tail = FALSE))
 
   # sanity check: r should be well below 1; dropped hits should have ih near or below query_size * r
   cat("chance-match probability r, quantiles:\n")
@@ -172,10 +171,10 @@ pval_filter <- function(hits, ksize, n_metag) {
   cat("expected chance matches (query_size * r), quantiles:\n")
   print(signif(quantile(hits$query_size * hits$r, c(0, 0.5, 0.9, 1)), 3))
 
-  cat(sprintf("p-value filter (%s, <= %g, %s tests): ", pval_adjust, pval_max, format(n_tests, big.mark = ",")))
-  cat("smallest ih kept:", min(hits$intersect_hashes[hits$padj <= pval_max]),
-      "| largest ih dropped:", suppressWarnings(max(hits$intersect_hashes[hits$padj > pval_max])), "\n")
-  kept <- hits %>% filter(padj <= pval_max) %>% select(query_name, match_name, intersect_hashes)
+  cat(sprintf("p-value filter (p <= %g): ", pval_max))
+  cat("smallest ih kept:", min(hits$intersect_hashes[hits$pval <= pval_max]),
+      "| largest ih dropped:", suppressWarnings(max(hits$intersect_hashes[hits$pval > pval_max])), "\n")
+  kept <- hits %>% filter(pval <= pval_max) %>% select(query_name, match_name, intersect_hashes)
   cat(sprintf("  kept %s of %s hits\n", format(nrow(kept), big.mark = ","), format(nrow(hits), big.mark = ",")))
   kept
 }
@@ -304,7 +303,8 @@ for (f in names(outputs)) {
 - **R1p**: p-value filtered hits only, `pval_ksizes` only (k21).
 
 ```{r plot-r1-function}
-r1_fill <- setNames(c(pal[seq_along(recov_cuts)], col_strict),
+# one color per recovery threshold (skipping the strict color), then strict
+r1_fill <- setNames(c(setdiff(pal, col_strict)[seq_along(recov_cuts)], col_strict),
                     c(paste0("recov ", sort(recov_cuts)), "strict"))
 
 plot_r1_fn <- function(which_hits, title, subtitle) {
@@ -331,7 +331,17 @@ plot_r1_fn <- function(which_hits, title, subtitle) {
           axis.text.x = element_text(angle = 45, hjust = 1))
 }
 
-pval_note <- sprintf("%s-adjusted p <= %g", pval_adjust, pval_max)
+# plain-English subtitle for R1 / R1p
+r1_subtitle <- function(which_hits) {
+  str_wrap(paste0(
+    "Bars count the species found in at least the given share of metagenomes. ",
+    "Strict counts a species only where it has at least the gate's number of shared hashes. ",
+    sprintf("Recovered also counts weaker hits, down to the recovery threshold, for species that pass the gate in at least %d metagenomes. ",
+            gate_min_srr),
+    if (which_hits == "all hits") "All hits are counted (no p-value filter)."
+    else sprintf("Only hits with p <= %s are counted (hits unlikely to be random k-mer matches).", sub("e-0", "e-", format(pval_max)))),
+    width = 140)
+}
 ```
 
 ### R1: all hits (no p-value filter)
@@ -339,7 +349,7 @@ pval_note <- sprintf("%s-adjusted p <= %g", pval_adjust, pval_max)
 ```{r plot-r1, fig.width = 12, fig.height = 5}
 plot_r1 <- plot_r1_fn("all hits",
   "R1: Core Species, Strict vs Recovered (all hits)",
-  sprintf("No p-value filter | gate passed in >= %d metagenomes", gate_min_srr))
+  r1_subtitle("all hits"))
 
 plot_r1
 ggsave(file.path(plot_dir, "R1_core_species_strict_vs_recovered_allhits.png"),
@@ -353,7 +363,7 @@ if (use_pval && length(pval_ksizes) > 0) {
   plot_r1p <- plot_r1_fn("p-value filtered",
     sprintf("R1p: Core Species, Strict vs Recovered (p-value filtered, k%s only)",
             paste(pval_ksizes, collapse = ", k")),
-    sprintf("Only hits with %s | gate passed in >= %d metagenomes", pval_note, gate_min_srr))
+    r1_subtitle("p-value filtered"))
 
   print(plot_r1p)
   ggsave(file.path(plot_dir, "R1p_core_species_strict_vs_recovered_pval.png"),
@@ -384,7 +394,7 @@ if (use_pval && length(pval_ksizes) > 0) {
 # WHICH HITS
 #
 #   R2  (and R2 k31): "all hits"          no p-value filter, k21 and k31
-#   R2p:              "p-value filtered"  only hits with adjusted p <= pval_max, pval_ksizes only
+#   R2p:              "p-value filtered"  only hits with p <= pval_max, pval_ksizes only
 # The two are never mixed in one plot. The species lists differ: the p-value filter can only
 # lower prevalence, so R2p has the same or fewer species than R2's k21 panel.
 #
@@ -443,12 +453,15 @@ plot_r2_fn <- function(d, title, hits_note) {
                        sec.axis = dup_axis()) +   # x-axis top and bottom (tall plot)
     facet_wrap(~ ksize, nrow = 1, labeller = \(x) lapply(x, \(k) paste0("k", k))) +
     labs(x = "Prevalence (% of metagenomes)", y = NULL, title = title,
-         subtitle = paste0(
-           sprintf("dot = strict at gate %d  |  arrow head = recovered (gate %d, floor %d)  |  ring = strict at %d\n",
-                   focal_gate, focal_gate, focal_recov, focal_recov),
-           sprintf("dashed line = %s core threshold  |  species: core under strict at %d\n",
+         subtitle = str_wrap(paste0(
+           sprintf("Each row is a species that is in at least %s of metagenomes when every hit of %d or more shared hashes counts. ",
                    pct(focal_freq), focal_recov),
-           hits_note)) +
+           sprintf("The dot is its prevalence counting only hits of %d or more shared hashes. ", focal_gate),
+           sprintf("The arrow shows where recovery moves it: if the species has %d or more shared hashes in at least %d metagenomes, its weaker hits (down to %d) count too. ",
+                   focal_gate, gate_min_srr, focal_recov),
+           sprintf("The open ring is its prevalence counting every hit of %d or more, the most recovery could reach. ", focal_recov),
+           sprintf("The dashed line is the %s core threshold. ", pct(focal_freq)),
+           hits_note), width = 110)) +
     theme_minimal(base_size = 11) +
     theme(legend.position = "top",
           strip.text  = element_text(face = "bold", color = col_strip),
@@ -464,7 +477,7 @@ r2_data %>% count(ksize, status) %>% print()
 
 plot_r2 <- plot_r2_fn(r2_data,
   "R2: Species Gained by Recovery (all hits)",
-  "No p-value filter: all hits in the slim table (k21 and k31)")
+  "All hits are counted (no p-value filter).")
 
 plot_r2
 ggsave(file.path(plot_dir, "R2_species_recovery_gain_allhits.png"), plot_r2,
@@ -481,8 +494,7 @@ if (use_pval && length(pval_ksizes) > 0) {
   plot_r2p <- plot_r2_fn(r2p_data,
     sprintf("R2p: Species Gained by Recovery (p-value filtered, k%s only)",
             paste(pval_ksizes, collapse = ", k")),
-    sprintf("P-value filtered: only hits with %s (k%s)",
-            pval_note, paste(pval_ksizes, collapse = ", k")))
+    sprintf("Only hits with p <= %s are counted (hits unlikely to be random k-mer matches).", sub("e-0", "e-", format(pval_max))))
 
   print(plot_r2p)
   ggsave(file.path(plot_dir, "R2p_species_recovery_gain_pval.png"), plot_r2p,
@@ -500,7 +512,7 @@ if (nrow(r2_k31) == 0) stop("No k31 rows in gain. Is 31 in ksizes?")
 
 plot_r2_k31 <- plot_r2_fn(r2_k31,
   "R2 (k31): Species Gained by Recovery (all hits)",
-  "No p-value filter: all hits in the slim table (k31)")
+  "All hits are counted (no p-value filter).")
 
 plot_r2_k31
 ggsave(file.path(plot_dir, "R2_k31_species_recovery_gain_allhits.png"), plot_r2_k31,
