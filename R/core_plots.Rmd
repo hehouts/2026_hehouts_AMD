@@ -12,11 +12,11 @@ requires (from `core_calculations.Rmd`):
   `./core_prevalence/core_counts.csv`
   `./core_prevalence/calc_params.csv`
 generates:
-  `./plots/A1_core_species_k21.png`, `A2_core_species_k31.png`
-  `./plots/A3_core_genus_k21.png`, `A4_core_genus_k31.png`
+  `./plots/A1_core_species.png`
+  `./plots/A2_core_genus.png`
   `./plots/C_core_species_by_min_ih.png`
 
-The A plots are one plot per level × ksize, faceted by `min_ih`. Plot C has one panel per ksize, stacked vertically. Each ksize is a separate analysis with its own `n_metag`, shown in the panel label.
+The A plots are one plot per level (species, genus), k21 and k31 dodged, faceted by `min_ih`. Plot C has one panel per ksize, stacked vertically. Each ksize is a separate analysis with its own `n_metag`, shown in the panel label.
 
 ## Glossary
 
@@ -52,8 +52,7 @@ png_height <- 9     # tall enough for two stacked panels
 png_dpi    <- 300
 
 # palette, light/yellow to dark/blue
-# #a37c12 extrapolates the others one step (CIELAB lightness, chroma, and hue)
-pal <- c("#a37c12", "#b56036", "#ae4e58", "#914c71", "#684f79", "#424e6e", "#2f4858")
+pal <- c("#ffce1b", "#b56036", "#ae4e58", "#914c71", "#684f79", "#424e6e", "#2f4858")
 
 # strict only bars
 col_strict <- pal[1]
@@ -117,67 +116,65 @@ cat("min_ih:  ", calc_params$min_ih_cuts[1], "\n")
 cat("min_freq:", calc_params$min_freq_cuts[1], "\n")
 ```
 
-## Plot A: Core taxa by prevalence cutoff, one panel per min_ih
+## Plot A: Core taxa by prevalence cutoff, k21 vs k31, one panel per min_ih
 
 - **input files:** the number of core taxa for every combination of intersect-hash cutoff, prevalence cutoff, and level (species or genus), from `core_calculations.Rmd`
 - **input file names:** `./core_prevalence/core_counts.csv`, `./core_prevalence/calc_params.csv`
-- **plot attributes:** bar chart, strict only. One panel per `min_ih` cutoff (side by side, shared y-axis); within a panel, one `col_strict` bar per prevalence cutoff in `plot_cuts`, height = number of core taxa. Counts above `label_split` are labeled inside the bar, smaller ones above it; y-axis capped at `y_max`. One plot per level × ksize:
-  - A1 species k21, A2 species k31, A3 genus k21, A4 genus k31
-  - saved as `./plots/A<n>_core_<level>_k<ksize>.png`
+- **plot attributes:** bar chart, strict only. One panel per `min_ih` cutoff (side by side, shared y-axis). Within a panel, x = prevalence cutoff (`plot_cuts`), height = number of core taxa, k21 and k31 bars dodged (k21 lighter, k31 solid). Counts in white, rotated vertical, at the base of each bar. y-axis capped at `y_max`.
+  - A1 species (`col_species`), A2 genus (`col_genus`)
+  - saved as `./plots/A<n>_core_<level>.png`
 
 ```{r plot-a-function}
-# recovery threshold for the recovered bars
-# (not used yet: core_counts.csv is strict only until "recovered" returns)
-plot_recov <- 10
-
 # prevalence cutoffs on the x axis
 plot_cuts <- c(0.90, 0.95, 0.999)
 
-# counts above this are labeled inside the bar, at or below it above the bar
-label_split <- 100
-
-# y-axis limit
+# y-axis limit (NA = fit the data)
 y_max <- 200
 
+# bar colors per level; k21 is drawn lighter (k21_alpha), k31 solid
+col_species <- "#914c71"
+col_genus   <- "#424363"
+k21_alpha   <- 0.55
+
 # dodge, shared by the bars and labels so they line up
-dodge <- position_dodge(width = 0.8, preserve = "single")
-# labels use the same width without preserve = "single" (text has no width, so
-# preserve = "single" warns "no non-missing arguments to max"); positions still match the bars
-dodge_text <- position_dodge(width = 0.8)
+dodge <- position_dodge(width = 0.8)
 
 # PNG size for the A plots (one row of min_ih panels)
 a_width  <- 12   # inches
 a_height <- 5
 
-# draws one A plot: core taxa (y) by min_freq (x), one panel per min_ih
-plot_core_by_ih <- function(lvl, k) {
+# draws one A plot: core taxa (y) by min_freq (x), k21 and k31 dodged, one panel per min_ih
+plot_core_by_k <- function(lvl, fill_col) {
   d <- core_counts %>%
-    filter(level == lvl, ksize == k, method == "strict only",
+    filter(level == lvl, method == "strict only",
            map_lgl(min_freq, \(f) any(near(f, plot_cuts)))) %>%
-    mutate(min_freq = factor(min_freq, levels = sort(unique(min_freq))))
+    mutate(min_freq = factor(min_freq, levels = sort(unique(min_freq))),
+           k = factor(sprintf("k%d", ksize), levels = sprintf("k%d", sort(unique(ksize)))))
   missing <- setdiff(plot_cuts, as.numeric(levels(d$min_freq)))
   if (length(missing) > 0) warning("plot_cuts not in core_counts.csv: ", paste(missing, collapse = ", "))
-  if (nrow(d) == 0) stop(sprintf("No rows for level = %s, ksize = %d", lvl, k))
+  if (nrow(d) == 0) stop(sprintf("No rows for level = %s", lvl))
 
-  ggplot(d, aes(x = min_freq, y = n_core, fill = method, group = method)) +
-    geom_col(position = dodge, width = 0.7) +
-    # large counts inside the bar at the bottom (y = 0), small counts above the bar
-    geom_text(aes(y = if_else(n_core > label_split, 0, n_core), label = n_core),
-              position = dodge_text, angle = 90, hjust = -0.15, vjust = 0.5,
-              size = 3, color = "navy") +
-    scale_fill_manual(values = c("strict only" = col_strict, "recovered" = col_recov), guide = "none") +
+  taxa <- if (lvl == "genus") "genera" else "species"
+  n_note <- paste(sprintf("k%d n_metag = %d", calc_params$ksize, calc_params$n_metag), collapse = ", ")
+
+  ggplot(d, aes(x = min_freq, y = n_core, alpha = k, group = k)) +
+    geom_col(position = dodge, width = 0.75, fill = fill_col) +
+    # every label white, vertical, at the base of its bar
+    geom_text(aes(y = 0, label = n_core),
+              position = dodge, angle = 90, hjust = -0.15, vjust = 0.5,
+              size = 3, color = "white", alpha = 1) +
+    scale_alpha_manual(values = c(k21 = k21_alpha, k31 = 1), name = NULL) +
     scale_x_discrete(labels = \(x) pct(as.numeric(x))) +
-    scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
     coord_cartesian(ylim = c(0, y_max)) +
     facet_wrap(~ min_ih, nrow = 1, labeller = label_both) +   # shared y-axis across min_ih
     labs(x = "Minimum prevalence (% of metagenomes)",
-         y = sprintf("Core %s", if (lvl == "genus") "genera" else "species"),
-         title = sprintf("Core %s by prevalence cutoff, k%d",
-                         if (lvl == "genus") "genera" else "species", k),
-         subtitle = sprintf("Strict only | one panel per min_ih | %s",
-                            as.character(k_labels$k_label[k_labels$ksize == k]))) +
+         y = sprintf("Core %s", taxa),
+         title = sprintf("Core %s by prevalence cutoff, k21 vs k31", taxa),
+         subtitle = sprintf("Strict only | one panel per min_ih | %s", n_note)) +
     theme_minimal(base_size = 12) +
-    theme(strip.text = element_text(face = "bold", color = col_strip),
+    theme(legend.position = "top",
+          strip.text = element_text(face = "bold", color = col_strip),
           panel.grid.major.x = element_blank(),
           axis.text.x = element_text(angle = 45, hjust = 1))
 }
@@ -189,36 +186,20 @@ save_a <- function(p, name) {
 }
 ```
 
-### A1: species, k21
+### A1: species
 
 ```{r plot-a1}
-plot_a1 <- plot_core_by_ih("species", 21)
+plot_a1 <- plot_core_by_k("species", col_species)
 plot_a1
-save_a(plot_a1, "A1_core_species_k21.png")
+save_a(plot_a1, "A1_core_species.png")
 ```
 
-### A2: species, k31
+### A2: genus
 
 ```{r plot-a2}
-plot_a2 <- plot_core_by_ih("species", 31)
+plot_a2 <- plot_core_by_k("genus", col_genus)
 plot_a2
-save_a(plot_a2, "A2_core_species_k31.png")
-```
-
-### A3: genus, k21
-
-```{r plot-a3}
-plot_a3 <- plot_core_by_ih("genus", 21)
-plot_a3
-save_a(plot_a3, "A3_core_genus_k21.png")
-```
-
-### A4: genus, k31
-
-```{r plot-a4}
-plot_a4 <- plot_core_by_ih("genus", 31)
-plot_a4
-save_a(plot_a4, "A4_core_genus_k31.png")
+save_a(plot_a2, "A2_core_genus.png")
 ```
 
 ## Plot C: Core species by intersect-hash cutoff
