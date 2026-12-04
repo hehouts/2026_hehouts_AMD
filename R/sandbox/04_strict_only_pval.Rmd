@@ -1,0 +1,401 @@
+---
+title: "AMD core microbes, strict only"
+date: "2026-11-16"
+output: html_document
+---
+
+# Strict-only core analysis
+
+requires
+`manysearch_gate3_recov1.csv`
+  from `01_build_manysearch_csvs.Rmd`
+
+generates
+`prevalence_strict.csv`
+`core_counts_strict.csv`
+`core_<level>_strict_gate<gate>_freq<cutoff>.csv`
+  in `core_prevalence_strict/`
+
+Strict only means a taxon is present in a metagenome when at least one of its reference genomes has ≥ gate intersect hashes (`ih`) in that metagenome. No recovery. This Rmd does the compute step (like 02) and the plots (like 03) in one file.
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+#install.packages("paletteer")
+library(paletteer)
+```
+
+
+
+
+## concatenate and filter
+* It keeps the header once and finds the intersect_hashes column by name, so column order doesn’t matter.
+* FPAT handles quoted names that contain commas.
+* The SRR*_k21.csv glob skips your existing combined CSVs and the k31 outputs.
+
+```{bash}
+
+#ONLY RE RUN THIS IF YOU REALLY WANT TO WAIT FOR IT :)
+
+
+cd /group/ctbrowngrp6/2026_hehouts_AMD/manysearch
+
+gawk -v FPAT='([^,]*)|("[^"]*")' '
+  FNR == 1 { for (i = 1; i <= NF; i++) if ($i == "intersect_hashes") col = i
+             if (NR == 1) print
+             next }
+  $col >= 20
+' SRR*_k21.csv > manysearch_strict_ih20.csv
+wc -l ../manysearch/manysearch_strict_ih20.csv
+```
+```{bash}
+wc -l ../manysearch/manysearch_strict_ih20.csv
+
+#head /group/ctbrowngrp6/2026_hehouts_AMD/manysearch/manysearch_strict_ih20.csv
+```
+
+
+```{}
+## run in the terminal
+
+module load conda
+conda activate branchwater
+cd /group/ctbrowngrp6/2026_hehouts_AMD/manysearch/
+
+# GTDB species sizes (query_size)
+sourmash sig manifest /home/ctbrown/scratch3/2026-gtdb-dl/gtdb-cds-rs226.species.singleton.sig.zip \
+  -o gtdb_manifest.csv
+  
+  
+#> output
+#> Generating a manifest...
+#> manifest contains 143384 signatures total.
+#> wrote manifest to 'gtdb_manifest.csv' (csv)
+  
+
+
+# metagenome sizes (metag_size)
+sourmash sig collect --from-file ../chuck/AMD_metagenome_against_sigs.txt \
+  -F csv -o metag_manifest.csv
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+```{r}
+k <- 21
+scaled <- 1000
+getwd()
+
+# manifests start with a "# SOURMASH-MANIFEST" line, hence skip = 1
+query_sizes <- read_csv("../manysearch/gtdb_manifest.csv", skip = 1) %>%
+  filter(ksize == k) %>%
+  select(query_name = name, query_size = n_hashes)
+
+metag_sizes <- read_csv("../manysearch/metag_manifest.csv", skip = 1) %>%
+  filter(ksize == k) %>%
+  select(match_name = name, metag_size = n_hashes)
+
+hits <- read_csv("../manysearch/manysearch_strict_ih20.csv") %>%
+  left_join(query_sizes, by = "query_name") %>%
+  left_join(metag_sizes, by = "match_name") %>%
+  mutate(r    = 2 * 4^-k * metag_size * scaled,
+         pval = pbinom(intersect_hashes - 1, query_size, r, lower.tail = FALSE))
+
+# check: should be 0, otherwise a name didn't match
+sum(is.na(hits$pval))
+
+present <- hits %>% filter(pval <= 1e-6)
+str(present)
+```
+
+
+```{r}
+nrow(hits); nrow(present)
+```
+
+
+
+
+
+```{r}
+n_srr <- 103
+
+prevalence <- present %>%
+  mutate(species = word(str_trim(query_name), 2, 3)) %>%
+  distinct(species, match_name) %>%
+  count(species, name = "n_present") %>%
+  mutate(freq = n_present / n_srr) %>%
+  arrange(desc(freq))
+
+prevalence
+
+
+
+```
+
+
+
+
+
+
+
+
+
+## Parameters
+
+```{r params}
+# thresholds the build CSV was made with (must match the file name)
+build_gate_ih_min  <- 3
+build_recov_ih_min <- 1
+
+# every gate to compute (must be >= build_gate_ih_min)
+gate_cuts <- c(3, 10, 20, 50, 75)
+# prevalence cutoffs for core counts and the plots
+freq_cuts <- c(0.80, 0.85, 0.90, 0.95, 0.999)
+# gate and prevalence cutoff used for the core lists
+gate_ih_min <- 20
+min_freq    <- 0.90
+
+levels <- c("species", "genus")
+plural <- c(species = "species", genus = "genera")
+
+in_dir  <- "../manysearch"
+in_file <- file.path(in_dir, sprintf("manysearch_gate%d_recov%d.csv",
+                                     build_gate_ih_min, build_recov_ih_min))
+out_dir <- "./core_prevalence_strict"
+
+ksize <- 21  # k-mer size of the manysearch outputs (SRR..._k21.csv); k31 not used yet
+# denominator = all metagenomes, even ones with no hits
+n_srr <- length(list.files(in_dir, pattern = sprintf("^SRR.*_k%d\\.csv$", ksize)))
+
+### Check: gates are covered by the build CSV, and the core gate was computed
+stopifnot(all(gate_cuts >= build_gate_ih_min), gate_ih_min %in% gate_cuts)
+
+### Update User
+cat("Gates:      ", paste(gate_cuts, collapse = ", "), "ih\n")
+cat(sprintf("Core:        >= %.1f%% prevalence at gate %d\n", min_freq * 100, gate_ih_min))
+cat("Metagenomes:", n_srr, "\n")
+```
+
+## 1. Load hits
+
+Only hits at or above the lowest gate are kept, then the table is collapsed to the max ih per taxon per metagenome. Everything after this works from that small table.
+
+```{r load}
+### Check: build CSV exists
+if (!file.exists(in_file)) stop('"', in_file, '" not found. Run 01_build_manysearch_csvs.Rmd first.')
+
+hits <- read_csv(in_file,
+                 col_select = c(query_name, match_name, intersect_hashes, species),
+                 col_types  = cols(query_name = "c", match_name = "c",
+                                   intersect_hashes = "d", species = "c"),
+                 show_col_types = FALSE) %>%
+  # hits below the lowest gate are never used
+  filter(intersect_hashes >= min(gate_cuts)) %>%
+  # genus = word 2 of the genome name
+  mutate(genus = word(str_trim(query_name), 2))
+
+### Update User
+cat(format(nrow(hits), big.mark = ","), "hits at >=", min(gate_cuts), "ih\n")
+cat(n_distinct(hits$query_name), "genomes,",
+    n_distinct(hits$species), "species,",
+    n_distinct(hits$genus), "genera\n")
+cat(n_distinct(hits$match_name), "of", n_srr, "metagenomes have hits\n")
+cat("NA species:", sum(is.na(hits$species)), "| NA genus:", sum(is.na(hits$genus)), "\n")
+
+# best hit per taxon per metagenome, for each level
+taxon_max <- map(levels, \(l) {
+  hits %>%
+    group_by(taxon = .data[[l]], match_name) %>%
+    summarize(max_ih = max(intersect_hashes), .groups = "drop") %>%
+    mutate(level = l)
+}) %>%
+  list_rbind()
+
+# the big table is no longer needed
+rm(hits)
+invisible(gc(verbose = FALSE))
+```
+
+## 2. Prevalence at every gate
+
+```{r prevalence}
+prevalence_strict <- taxon_max %>%
+  # one copy of each row per gate
+  cross_join(tibble(gate_ih = gate_cuts)) %>%
+  # present = best hit meets the gate
+  filter(max_ih >= gate_ih) %>%
+  count(level, gate_ih, taxon, name = "n_present") %>%
+  mutate(freq = n_present / n_srr) %>%
+  arrange(level, gate_ih, desc(freq))
+
+### Check: freq should never exceed 1
+stopifnot(max(prevalence_strict$freq) <= 1)
+
+### Update User
+cat("Taxa detected at each gate\n")
+prevalence_strict %>%
+  count(level, gate_ih, name = "n_taxa") %>%
+  pivot_wider(names_from = level, values_from = n_taxa) %>%
+  print()
+```
+
+## 3. Core at the chosen gate
+
+```{r core}
+core <- map(levels, \(l) filter(prevalence_strict, level == l,
+                                gate_ih == gate_ih_min, freq >= min_freq)) %>%
+  set_names(levels)
+
+### Update User
+for (l in levels) {
+  n_detected <- sum(prevalence_strict$level == l & prevalence_strict$gate_ih == gate_ih_min)
+  cat(sprintf("\n%s: %d core %s at >= %.1f%% prevalence, gate %d (of %d detected)\n",
+              l, nrow(core[[l]]), plural[[l]], min_freq * 100, gate_ih_min, n_detected))
+  core[[l]] %>% select(taxon, n_present, freq) %>% print(n = 30)
+}
+```
+
+## 4. Core counts
+
+Core size for every gate and prevalence cutoff. With 103 metagenomes, the 99.9% cutoff means present in all of them.
+
+```{r core-counts}
+core_counts <- prevalence_strict %>%
+  # one copy of each row per prevalence cutoff
+  cross_join(tibble(min_freq = freq_cuts)) %>%
+  summarize(n_core = sum(freq >= min_freq), .by = c(level, gate_ih, min_freq))
+
+### Update User
+for (l in levels) {
+  cat("\nCore", plural[[l]], "by prevalence cutoff (rows) and gate (columns)\n")
+  core_counts %>%
+    filter(level == l) %>%
+    select(min_freq, gate_ih, n_core) %>%
+    pivot_wider(names_from = gate_ih, values_from = n_core, names_prefix = "gate ") %>%
+    print()
+}
+```
+
+## 5. Write output files
+
+```{r write}
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+write_csv(prevalence_strict, file.path(out_dir, "prevalence_strict.csv"))
+write_csv(core_counts,       file.path(out_dir, "core_counts_strict.csv"))
+
+for (l in levels) {
+  f <- sprintf("core_%s_strict_gate%d_freq%s.csv", l, gate_ih_min, min_freq * 100)
+  write_csv(core[[l]], file.path(out_dir, f))
+}
+
+### Update User
+cat("Files in", normalizePath(out_dir), "\n")
+writeLines(paste("  ", list.files(out_dir)))
+```
+
+## 6. Plots
+
+```{r plot-settings}
+# prevalence cutoffs on the x axis of the bar plots
+plot_cuts <- c(0.90, 0.95, 0.999)
+# colors from RColorBrewer YlOrBr (9 class)
+ylorbr <- paletteer_d("RColorBrewer::YlOrBr")
+# tan, bars (#FEE391)
+tan <- as.character(ylorbr[3])
+# brown, panel headers and labels (#993404)
+brown <- as.character(ylorbr[8])
+
+# bar plot of core size, one panel per gate
+plot_core_size <- function(l, title, y_max, label_split) {
+  bars <- core_counts %>% filter(level == l, min_freq %in% plot_cuts)
+
+  ggplot(bars, aes(x = factor(min_freq), y = n_core)) +
+    geom_col(width = 0.75, fill = tan) +
+    # large counts: label inside the bar, at the bottom
+    geom_text(data = filter(bars, n_core > label_split),
+              aes(y = 0, label = n_core),
+              angle = 90, hjust = -0.15, vjust = 0.5, size = 3, color = brown) +
+    # small counts: label above the bar
+    geom_text(data = filter(bars, n_core <= label_split),
+              aes(y = n_core, label = n_core),
+              angle = 90, hjust = -0.15, vjust = 0.5, size = 3, color = brown) +
+    scale_x_discrete(labels = \(x) paste0(as.numeric(x) * 100, "%")) +
+    scale_y_continuous(expand = c(0, 0)) +
+    coord_cartesian(ylim = c(0, y_max)) +
+    facet_wrap(~ gate_ih, nrow = 1,
+               labeller = labeller(gate_ih = \(x) paste0("gate ≥ ", x, " intersect hashes"))) +
+    labs(x = "Minimum prevalence (% of metagenomes)", y = paste("Core", plural[[l]]),
+         title = title) +
+    theme_minimal() +
+    theme(strip.text = element_text(face = "bold", color = brown),
+          panel.grid.major.x = element_blank())
+}
+```
+
+### Plot A: Species core size
+
+```{r plot-a, fig.width = 11, fig.height = 4.5}
+plot_core_size("species", "Plot A: Species core size, strict only",
+               # y-axis limit
+               y_max = 400,
+               # counts above this are labeled inside the bar
+               label_split = 200)
+```
+
+### Plot B: Genus core size
+
+```{r plot-b, fig.width = 11, fig.height = 4.5}
+plot_core_size("genus", "Plot B: Genus core size, strict only",
+               y_max = 400,
+               label_split = 200)
+```
+
+### Plot C: Species prevalence curves
+
+How many species are found in at least x% of metagenomes, one line per gate. A flat stretch around the dashed line means the core size is not sensitive to the exact prevalence cutoff.
+
+```{r plot-c, fig.width = 8, fig.height = 4.5}
+# one color per gate, light to dark
+gate_colors <- setNames(colorRampPalette(as.character(ylorbr[4:9]))(length(gate_cuts)),
+                        gate_cuts)
+
+curves <- prevalence_strict %>%
+  filter(level == "species") %>%
+  # number of species with prevalence >= this one, within each gate
+  mutate(n_at_least = rank(-freq, ties.method = "max"), .by = gate_ih)
+
+ggplot(curves, aes(x = freq, y = n_at_least, color = factor(gate_ih))) +
+  geom_step(linewidth = 0.8, direction = "vh") +
+  # the core cutoff
+  geom_vline(xintercept = min_freq, linetype = "dashed", color = "grey40") +
+  scale_color_manual(values = gate_colors) +
+  scale_x_continuous(labels = \(x) paste0(x * 100, "%")) +
+  scale_y_log10() +
+  labs(x = "Minimum prevalence (% of metagenomes)", y = "Species (log scale)",
+       color = "gate (ih)",
+       title = "Plot C: Species prevalence curves, strict only",
+       subtitle = sprintf("Dashed line = %.0f%% core cutoff", min_freq * 100)) +
+  theme_minimal() +
+  theme(legend.position = "top")
+```
+
+## Cleanup
+
+```{r cleanup}
+# everything is on disk, so clear the whole environment
+rm(list = ls())
+invisible(gc(verbose = FALSE))
+```
