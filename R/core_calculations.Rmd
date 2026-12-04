@@ -15,7 +15,7 @@ requires:
   `../manysearch/SRR*_k21.csv` (raw manysearch output, one file per metagenome; `_k31` files are ignored for now)
   
 generates:
-  `../manysearch/manysearch_k21_min_ih3_min_metag3.rds` 
+  `../manysearch/manysearch_k21_min_ih3.rds` 
     (slim hits table, R binary format, rebuilt only when stale)
   `./core_prevalence/prevalence_table.csv`
   `./core_prevalence/core_counts.csv`
@@ -24,15 +24,9 @@ generates:
 
 
 
-## Why `min_metag`?
+## Build filter
 
-The raw SRR CSV (manysearch_all_hits.csv) is about 4 GB. 
-Most rows are weak hits (1–2 ih) or genomes that only show up in one or two metagenomes. The build step keeps a row only if:
-
-1. it has `intersect_hashes >= build_min_ih` (3), **and**
-2. its genome has ≥ 3 ih in at least `min_metag` (3) metagenomes.
-
-Rule 2 only removes genomes seen in fewer than 3 of ~103 metagenomes (< 3% prevalence). They are nowhere near any `min_freq` cutoff used here (≥ 80%), so core results are unchanged, and the working file is much smaller. `min_metag` is applied once, at `build_min_ih`. It is not reapplied at higher `min_ih` values. That doesn't matter for core, for the same reason.
+The raw SRR CSVs total about 4 GB, mostly weak hits (1–2 ih). The build step keeps only rows with `intersect_hashes >= build_min_ih` (3). No genome is dropped for being in few metagenomes, so a genome abundant in just one or two samples is kept.
 
 ```{r setup, message = FALSE, warning = FALSE}
 knitr::opts_chunk$set(echo = TRUE)
@@ -46,7 +40,6 @@ ksize <- 21          # k-mer size of the manysearch outputs to use (SRR..._k21.c
 
 # build (slim hits table)
 build_min_ih <- 3    # smallest min_ih any analysis will use; rows below this are dropped at build
-min_metag    <- 3    # genome must have >= build_min_ih in at least this many metagenomes
 
 # analysis
 min_ih_cuts   <- c(3, 10, 20, 50, 75)                # every min_ih the plots can use
@@ -62,14 +55,14 @@ stopifnot(all(min_ih_cuts >= build_min_ih),
 
 in_dir    <- "../manysearch"
 out_dir   <- "./core_prevalence"
-hits_file <- file.path(in_dir, sprintf("manysearch_k%d_min_ih%d_min_metag%d.rds",
-                                       ksize, build_min_ih, min_metag))
+hits_file <- file.path(in_dir, sprintf("manysearch_k%d_min_ih%d.rds",
+                                       ksize, build_min_ih))
 
 srr_files <- list.files(in_dir, pattern = sprintf("^SRR.*_k%d\\.csv$", ksize), full.names = TRUE)
 n_metag   <- length(srr_files)   # denominator: every metagenome, even ones with no hits
 
 cat(n_metag, sprintf("SRR*_k%d csvs in", ksize), in_dir, "\n")
-cat("Build:     min_ih >=", build_min_ih, "in >=", min_metag, "metagenomes\n")
+cat("Build:     min_ih >=", build_min_ih, "\n")
 cat("min_ih:   ", paste(min_ih_cuts, collapse = ", "), "\n")
 cat("min_freq: ", paste(min_freq_cuts, collapse = ", "), "\n")
 cat("Levels:   ", paste(levels, collapse = ", "), "\n")
@@ -77,7 +70,7 @@ cat("Levels:   ", paste(levels, collapse = ", "), "\n")
 
 ## 1. Build the slim hits table (slow, only when stale)
 
-Rebuilt if the `.rds` file is missing, or if any `SRR*_k<ksize>.csv` is newer than it. Changing `ksize`, `build_min_ih` or `min_metag` changes the file name, which also triggers a rebuild. Deleting an SRR does not trigger one, so `touch ../manysearch/SRR*_k21.csv` afterward.
+Rebuilt if the `.rds` file is missing, or if any `SRR*_k<ksize>.csv` is newer than it. Changing `ksize` or `build_min_ih` changes the file name, which also triggers a rebuild. Deleting an SRR does not trigger one, so `touch ../manysearch/SRR*_k21.csv` afterward.
 
 Each SRR CSV is read once, only 3 columns, and filtered right away. Only the small filtered pieces are held in memory.
 
@@ -100,23 +93,13 @@ if (need_build) {
   hits <- bind_rows(pieces)
   rm(pieces)
 
-  # min_metag: keep genomes with >= build_min_ih in at least min_metag metagenomes
-  kept_genomes <- hits %>%
-    distinct(query_name, match_name) %>%
-    count(query_name) %>%
-    filter(n >= min_metag) %>%
-    pull(query_name)
-
-  n_before <- n_distinct(hits$query_name)
-  hits <- filter(hits, query_name %in% kept_genomes)
-
   # temp file + rename, so a crash never leaves a "finished" file
   tmp <- paste0(hits_file, ".tmp")
   saveRDS(hits, tmp, compress = FALSE)   # uncompressed: bigger on disk, much faster to load
   file.rename(tmp, hits_file)
 
-  cat(sprintf("%d of %d genomes kept (>= %d ih in >= %d metagenomes)\n",
-              length(kept_genomes), n_before, build_min_ih, min_metag))
+  cat(sprintf("%d genomes with >= %d ih in any metagenome\n",
+              n_distinct(hits$query_name), build_min_ih))
   cat(format(nrow(hits), big.mark = ","), "rows written to", normalizePath(hits_file),
       "in", round(as.numeric(difftime(Sys.time(), t0, units = "mins")), 1), "min\n")
 } else {
@@ -228,7 +211,7 @@ hits %>% count(ih_bin = cut(intersect_hashes, c(build_min_ih - 1, 9, 19, 49, 74,
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
 calc_params <- tibble(
-  ksize, n_metag, build_min_ih, min_metag,
+  ksize, n_metag, build_min_ih,
   min_ih_cuts   = paste(min_ih_cuts, collapse = ";"),
   min_freq_cuts = paste(min_freq_cuts, collapse = ";"),
   levels        = paste(levels, collapse = ";"),
@@ -268,7 +251,6 @@ Terms here follow `dib-lab/2026-pancoding-core` (`scripts/summarize-manysearch-b
 | `ksize` | k-mer size of the sketches compared by manysearch (21 or 31). Raw outputs are named `SRR..._k<ksize>.csv`. Only k21 is used for now. | sourmash `-k`. |
 | `intersect_hashes` (ih) | Number of hashes shared by a genome and a metagenome. | Same column. |
 | `min_ih` | Minimum `intersect_hashes` for a hit to count. Replaces "gate" / `gate_ih` from the older Rmds. | `--min-intersect` (script), `INTERSECT_THRESHOLD` (notebook). |
-| `min_metag` | A genome is kept only if it has ≥ `build_min_ih` ih in at least this many metagenomes. Size-reduction filter applied at build time. | Not used in pancoding-core. |
 | `species_name` | Words 2–3 of `query_name` (e.g. `s__Prevotella sp900548195`). Replaces `species` from the older Rmds. | Same name and same parsing as the notebook. |
 | `genus_name` | Word 2 of `query_name` (e.g. `s__Prevotella`). Replaces `genus` from the older Rmds. | Not used in pancoding-core. |
 | `level` | Whether `taxon` is a `species_name` or a `genus_name`. | Not used (species only). |
