@@ -1,0 +1,277 @@
+---
+title: "AMD core microbes, calculations"
+date: "2026-12-04"
+output: html_document
+---
+
+# Core microbes: calculations
+
+All slow steps live here. Results are written to files, and `core_plots.Rmd` reads only those files.
+
+requires:
+  `../manysearch/SRR*.csv` (raw manysearch output, one file per metagenome)
+generates:
+  `../manysearch/manysearch_min_ih3_min_metag3.parquet` (slim hits table, rebuilt only when stale)
+  `./core_prevalence/prevalence_table.csv`
+  `./core_prevalence/core_counts.csv`
+  `./core_prevalence/core_species_min_ih20_min_freq90.csv`
+  `./core_prevalence/calc_params.csv`
+
+## Glossary
+
+Terms here follow `dib-lab/2026-pancoding-core` (`scripts/summarize-manysearch-by-query.py`, `notebooks/explore-manysearch.ipynb`) where possible. Where we differ, the difference is noted.
+
+| Term | Meaning here | pancoding-core equivalent / difference |
+|---|---|---|
+| `query_name` | A reference genome (GTDB). Full name includes the taxonomy, e.g. `GCA_xxx s__Genus species ...` | Same column. |
+| `match_name` | A metagenome (one SRR accession). | Same column. Called "metagenome" in the script, "accession" in the notebook. |
+| `intersect_hashes` (ih) | Number of hashes shared by a genome and a metagenome. | Same column. |
+| `min_ih` | Minimum `intersect_hashes` for a hit to count. Replaces "gate" / `gate_ih` from the older Rmds. | `--min-intersect` (script), `INTERSECT_THRESHOLD` (notebook). |
+| `min_metag` | A genome is kept only if it has ≥ `build_min_ih` ih in at least this many metagenomes. Size-reduction filter applied at build time. | Not used in pancoding-core. |
+| `species_name` | Words 2–3 of `query_name` (e.g. `s__Prevotella sp900548195`). Replaces `species` from the older Rmds. | Same name and same parsing as the notebook. |
+| `genus_name` | Word 2 of `query_name` (e.g. `s__Prevotella`). Replaces `genus` from the older Rmds. | Not used in pancoding-core. |
+| `level` | Whether `taxon` is a `species_name` or a `genus_name`. | Not used (species only). |
+| `taxon` | The species_name or genus_name a row describes. | `species_name`. |
+| `n_metag` | Denominator: number of metagenomes = number of `SRR*.csv` files, **including metagenomes with no hits**. Replaces `n_srr`. | Same name, but pancoding-core counts only metagenomes *with* hits (distinct `match_name` after filtering). Ours is the more conservative denominator. |
+| `n_present` | Number of distinct metagenomes a taxon is found in (at a given `min_ih`). | No name; pancoding-core counts rows (`pl.len()`), not distinct metagenomes. Distinct is required here because several genomes can share one species. |
+| `freq` | Prevalence of a taxon: `n_present / n_metag`, from 0 to 1. Called "prevalence" in prose and plot titles. | `freq` (script, 0–1); `p_gtdb` / `p_mags` (notebook, 0–100). |
+| `min_freq` | Prevalence cutoff. A taxon with `freq >= min_freq` is **core**. | `--min-frequency` (script), `FREQ_THRESHOLD` (notebook). |
+| core | Taxa with `freq >= min_freq` at a given `min_ih`. | Used only in the notebook title; not formally defined there. |
+| `method` | How hits were chosen. Currently always `"strict only"`: every hit must meet `min_ih`. Kept so that `"recovered"` can come back later (when `min_ih` may be called `ih_gate`). | Not used. pancoding-core's method is our "strict only". |
+
+## Why `min_metag`?
+
+The raw SRR CSVs total about 4 GB. Most rows are weak hits (1–2 ih) or genomes that only show up in one or two metagenomes. The build step keeps a row only if:
+
+1. it has `intersect_hashes >= build_min_ih` (3), **and**
+2. its genome has ≥ 3 ih in at least `min_metag` (3) metagenomes.
+
+Rule 2 only removes genomes seen in fewer than 3 of ~103 metagenomes (< 3% prevalence). They are nowhere near any `min_freq` cutoff used here (≥ 80%), so core results are unchanged, and the working file is much smaller. `min_metag` is applied once, at `build_min_ih`. It is not reapplied at higher `min_ih` values. That doesn't matter for core, for the same reason.
+
+```{r setup, message = FALSE, warning = FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+library(arrow)   # install.packages("arrow") if missing; parquet loads much faster than a 1 GB CSV
+```
+
+## Parameters
+
+```{r params}
+# build (slim hits table)
+build_min_ih <- 3    # smallest min_ih any analysis will use; rows below this are dropped at build
+min_metag    <- 3    # genome must have >= build_min_ih in at least this many metagenomes
+
+# analysis
+min_ih_cuts   <- c(3, 10, 20, 50, 75)                # every min_ih the plots can use
+min_freq_cuts <- c(0.80, 0.85, 0.90, 0.95, 0.999)    # every prevalence cutoff the plots can use
+levels        <- c("species", "genus")
+
+# core species list written to file
+list_min_ih   <- 20
+list_min_freq <- 0.90
+
+stopifnot(all(min_ih_cuts >= build_min_ih),
+          list_min_ih %in% min_ih_cuts, list_min_freq %in% min_freq_cuts)
+
+in_dir    <- "../manysearch"
+out_dir   <- "./core_prevalence"
+hits_file <- file.path(in_dir, sprintf("manysearch_min_ih%d_min_metag%d.parquet",
+                                       build_min_ih, min_metag))
+
+srr_files <- list.files(in_dir, pattern = "^SRR.*\\.csv$", full.names = TRUE)
+n_metag   <- length(srr_files)   # denominator: every metagenome, even ones with no hits
+
+cat(n_metag, "SRR csvs in", in_dir, "\n")
+cat("Build:     min_ih >=", build_min_ih, "in >=", min_metag, "metagenomes\n")
+cat("min_ih:   ", paste(min_ih_cuts, collapse = ", "), "\n")
+cat("min_freq: ", paste(min_freq_cuts, collapse = ", "), "\n")
+cat("Levels:   ", paste(levels, collapse = ", "), "\n")
+```
+
+## 1. Build the slim hits table (slow, only when stale)
+
+Rebuilt if the parquet file is missing, or if any `SRR*.csv` is newer than it. Changing `build_min_ih` or `min_metag` changes the file name, which also triggers a rebuild. Deleting an SRR does not trigger one, so `touch ../manysearch/SRR*.csv` afterward.
+
+Each SRR CSV is read once, only 3 columns, and filtered right away. Only the small filtered pieces are held in memory.
+
+```{r build}
+need_build <- !file.exists(hits_file) || any(file.mtime(srr_files) > file.mtime(hits_file))
+
+if (need_build) {
+  t0 <- Sys.time()
+  pieces <- vector("list", n_metag)
+
+  for (i in seq_along(srr_files)) {
+    pieces[[i]] <- read_csv(srr_files[i],
+                            col_select = c(query_name, match_name, intersect_hashes),
+                            col_types  = cols(query_name = "c", match_name = "c",
+                                              intersect_hashes = "d"),
+                            show_col_types = FALSE) %>%
+      filter(intersect_hashes >= build_min_ih)
+  }
+
+  hits <- bind_rows(pieces)
+  rm(pieces)
+
+  # min_metag: keep genomes with >= build_min_ih in at least min_metag metagenomes
+  kept_genomes <- hits %>%
+    distinct(query_name, match_name) %>%
+    count(query_name) %>%
+    filter(n >= min_metag) %>%
+    pull(query_name)
+
+  n_before <- n_distinct(hits$query_name)
+  hits <- filter(hits, query_name %in% kept_genomes)
+
+  # temp file + rename, so a crash never leaves a "finished" file
+  tmp <- paste0(hits_file, ".tmp")
+  write_parquet(hits, tmp)
+  file.rename(tmp, hits_file)
+
+  cat(sprintf("%d of %d genomes kept (>= %d ih in >= %d metagenomes)\n",
+              length(kept_genomes), n_before, build_min_ih, min_metag))
+  cat(format(nrow(hits), big.mark = ","), "rows written to", normalizePath(hits_file),
+      "in", round(as.numeric(difftime(Sys.time(), t0, units = "mins")), 1), "min\n")
+} else {
+  hits <- read_parquet(hits_file)
+  cat(sprintf('"%s" up to date (last built %s), loaded %s rows\n',
+              normalizePath(hits_file), format(file.mtime(hits_file), "%Y-%m-%d %H:%M"),
+              format(nrow(hits), big.mark = ",")))
+}
+```
+
+## 2. Add species_name and genus_name
+
+Names are parsed once per genome, then joined, instead of once per row.
+
+```{r taxa}
+genome_key <- tibble(query_name = unique(hits$query_name)) %>%
+  mutate(species_name = word(str_trim(query_name), 2, 3),
+         genus_name   = word(str_trim(query_name), 2))
+
+hits <- left_join(hits, genome_key, by = "query_name")
+
+level_col <- c(species = "species_name", genus = "genus_name")
+
+cat(nrow(genome_key), "genomes,",
+    n_distinct(genome_key$species_name), "species,",
+    n_distinct(genome_key$genus_name), "genera\n")
+cat(n_distinct(hits$match_name), "of", n_metag, "metagenomes have hits\n")
+```
+
+## 3. Prevalence table
+
+For each `min_ih` and level: keep hits with `intersect_hashes >= min_ih`, count distinct metagenomes per taxon (`n_present`), and compute `freq = n_present / n_metag`. That is 5 `min_ih` values × 2 levels = 10 passes over the table.
+
+```{r prevalence}
+prevalence_at <- function(m, level) {
+  hits %>%
+    filter(intersect_hashes >= m) %>%
+    distinct(taxon = .data[[level_col[[level]]]], match_name) %>%
+    count(taxon, name = "n_present") %>%
+    mutate(freq   = n_present / n_metag,
+           min_ih = m,
+           level  = level,
+           method = "strict only")
+}
+
+t0 <- Sys.time()
+prevalence_table <- expand_grid(m = min_ih_cuts, level = levels) %>%
+  pmap(\(m, level) prevalence_at(m, level)) %>%
+  list_rbind() %>%
+  select(level, method, min_ih, taxon, n_present, freq) %>%
+  arrange(level, min_ih, desc(freq))
+
+cat(format(nrow(prevalence_table), big.mark = ","), "rows, computed in",
+    round(as.numeric(difftime(Sys.time(), t0, units = "secs"))), "seconds\n")
+```
+
+## 4. Core counts
+
+Number of core taxa for every `min_ih` × `min_freq` × level. The plots read this file.
+
+```{r core-counts}
+core_counts <- prevalence_table %>%
+  crossing(min_freq = min_freq_cuts) %>%
+  group_by(level, method, min_ih, min_freq) %>%
+  summarize(n_core = sum(freq >= min_freq), .groups = "drop") %>%
+  # keep combinations with zero core taxa
+  complete(level = levels, method, min_ih = min_ih_cuts, min_freq = min_freq_cuts,
+           fill = list(n_core = 0L))
+
+core_counts %>%
+  pivot_wider(names_from = min_freq, values_from = n_core, names_prefix = "min_freq_") %>%
+  print(n = Inf)
+```
+
+## 5. Core species list
+
+```{r core-species}
+core_species <- prevalence_table %>%
+  filter(level == "species", min_ih == list_min_ih, freq >= list_min_freq) %>%
+  rename(species_name = taxon) %>%
+  arrange(desc(freq))
+
+cat(nrow(core_species), "core species at min_ih", list_min_ih,
+    "and min_freq", list_min_freq, "\n")
+```
+
+## 6. Diagnostics
+
+```{r diagnostics}
+cat("Denominator check (freq should never exceed 1)\n")
+cat("  n_metag:", n_metag, "| metagenomes with hits:", n_distinct(hits$match_name),
+    "| freq range:", paste(round(range(prevalence_table$freq), 3), collapse = " to "), "\n")
+
+cat("\nName parsing\n")
+cat("  NA species_name:", sum(is.na(genome_key$species_name)),
+    "| NA genus_name:", sum(is.na(genome_key$genus_name)), "\n")
+writeLines(paste("   ", head(genome_key$query_name, 5)))
+
+cat("\nMost reference genomes per species (pooling inflates prevalence for these)\n")
+genome_key %>% count(species_name, sort = TRUE, name = "n_genomes") %>% head(10) %>% print()
+
+cat("\nHits by ih bin\n")
+hits %>% count(ih_bin = cut(intersect_hashes, c(build_min_ih - 1, 9, 19, 49, 74, Inf))) %>% print()
+```
+
+## 7. Write output files
+
+```{r write}
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+calc_params <- tibble(
+  n_metag, build_min_ih, min_metag,
+  min_ih_cuts   = paste(min_ih_cuts, collapse = ";"),
+  min_freq_cuts = paste(min_freq_cuts, collapse = ";"),
+  levels        = paste(levels, collapse = ";"),
+  source_file   = normalizePath(hits_file),
+  source_mtime  = format(file.mtime(hits_file), "%Y-%m-%d %H:%M:%S"),
+  computed      = format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+)
+
+core_species_file <- sprintf("core_species_min_ih%d_min_freq%d.csv",
+                             list_min_ih, round(list_min_freq * 100))
+
+outputs <- list(
+  "prevalence_table.csv" = prevalence_table,
+  "core_counts.csv"      = core_counts,
+  "calc_params.csv"      = calc_params
+)
+outputs[[core_species_file]] <- core_species
+
+for (f in names(outputs)) {
+  p <- file.path(out_dir, f)
+  write_csv(outputs[[f]], p)
+  cat(sprintf('"%s" written (%s bytes)\n', normalizePath(p), format(file.size(p), big.mark = ",")))
+}
+```
+
+## Cleanup
+
+Everything the plots need is on disk.
+
+```{r cleanup}
+rm(list = ls())
+invisible(gc())
+```
