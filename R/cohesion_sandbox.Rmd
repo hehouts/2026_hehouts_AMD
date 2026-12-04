@@ -1,0 +1,137 @@
+---
+title: "AMD core microbes, cohesion sandbox"
+date: "2026-12-04"
+output: html_document
+---
+
+# Core cohesion sandbox
+
+Run `core_calculations.Rmd` first. This reads its outputs from disk.
+
+requires
+  `./core_prevalence/prevalence_table.csv` (membership)
+  `./core_prevalence/calc_params.csv` (`n_metag` and the hits file path for this ksize)
+  `../manysearch/manysearch_k<ksize>_min_ih3.rds` (slim hits table, for which species are in which sample)
+
+Membership: a species is a core member if it is present (`intersect_hashes >= min_ih`) in at least `cohesion_freq` of all samples, judged one species at a time.
+
+Cohesion: of the membership core, the fraction of all `n_metag` samples where every member is present together (joint prevalence).
+
+Greedy removal: starting from the full membership core, drop one species at a time, each time the one whose removal gives the highest joint prevalence, down to 1 species. Ties are printed and broken alphabetically.
+
+```{r setup, message = FALSE, warning = FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+```
+
+## Parameters
+
+```{r params}
+ksize           <- 21
+cohesion_min_ih <- c(20)    # min_ih values to run; e.g. c(3, 20, 50) later
+cohesion_freq   <- 0.95     # membership: species present in >= this fraction of samples
+
+in_dir <- "./core_prevalence"
+```
+
+## Load
+
+```{r load}
+prevalence_table <- read_csv(file.path(in_dir, "prevalence_table.csv"), show_col_types = FALSE)
+
+params_k <- read_csv(file.path(in_dir, "calc_params.csv"), show_col_types = FALSE) %>%
+  filter(ksize == !!ksize)
+n_metag   <- params_k %>% pull(n_metag)       # denominator: all samples for this ksize
+hits_file <- params_k %>% pull(source_file)
+
+hits <- readRDS(hits_file) %>%
+  filter(intersect_hashes >= min(cohesion_min_ih)) %>%
+  mutate(species_name = word(str_trim(query_name), 2, 3))
+
+cat("k", ksize, "| n_metag:", n_metag, "|", format(nrow(hits), big.mark = ","), "hits loaded\n")
+```
+
+## Cohesion calculation
+
+```{r cohesion}
+cohesion_list <- list()
+
+for (ih in cohesion_min_ih) {
+  # membership core: species present in >= cohesion_freq of samples, one species at a time
+  membership_core <- prevalence_table %>%
+    filter(ksize == !!ksize, level == "species", min_ih == ih, freq >= cohesion_freq) %>%
+    pull(taxon) %>%
+    sort()
+
+  cat(sprintf("\nk%d, min_ih %d: %d membership species\n", ksize, ih, length(membership_core)))
+  if (length(membership_core) == 0) next
+
+  # one row per sample x membership species present at this min_ih
+  presence <- hits %>%
+    filter(intersect_hashes >= ih, species_name %in% membership_core) %>%
+    distinct(match_name, species_name)
+
+  # fraction of ALL n_metag samples where every species in spp is present
+  joint_prev <- function(spp) {
+    presence %>%
+      filter(species_name %in% spp) %>%
+      count(match_name) %>%
+      filter(n == length(spp)) %>%
+      nrow() / n_metag
+  }
+
+  # greedy removal: drop the species whose removal raises joint prevalence the most
+  remaining <- membership_core
+  path <- tibble(n_species = length(remaining), joint_prev = joint_prev(remaining),
+                 dropped = NA_character_)
+
+  while (length(remaining) > 1) {
+    after_drop <- map_dbl(remaining, \(sp) joint_prev(setdiff(remaining, sp)))
+    tied       <- remaining[after_drop == max(after_drop)]
+    if (length(tied) > 1) {
+      cat(sprintf("  tie at %d species (%d candidates, dropped first A-Z): %s\n",
+                  length(remaining), length(tied), paste(tied, collapse = ", ")))
+    }
+    remaining <- setdiff(remaining, tied[1])
+    path <- add_row(path, n_species = length(remaining), joint_prev = max(after_drop),
+                    dropped = tied[1])
+  }
+
+  path <- path %>% mutate(ksize = ksize, min_ih = ih, .before = 1)
+  cohesion_list[[as.character(ih)]] <- path
+
+  crossing_80 <- path %>% filter(joint_prev >= 0.80) %>% slice_max(n_species, n = 1)
+  cat(sprintf("  full core: %d species, joint prevalence %.3f\n",
+              length(membership_core), first(path[["joint_prev"]])))
+  cat(sprintf("  largest set with joint prevalence >= 80%%: %s species\n",
+              if (nrow(crossing_80) == 0) "none" else crossing_80[["n_species"]]))
+}
+
+core_cohesion <- bind_rows(cohesion_list)   # columns: ksize, min_ih, n_species, joint_prev, dropped
+core_cohesion
+```
+
+## Plot: core cohesion
+
+```{r plot-cohesion}
+plot_cohesion <- core_cohesion %>%
+  filter(min_ih == 20) %>%
+  ggplot(aes(x = n_species, y = joint_prev)) +
+  geom_hline(yintercept = 0.80, linetype = "dashed", color = "grey50") +
+  geom_line(color = "#A0522D", linewidth = 0.8) +
+  geom_point(color = "#A0522D", size = 2) +
+  geom_text(aes(label = dropped), angle = 45, hjust = 0, nudge_y = 0.02,
+            size = 2.3, na.rm = TRUE) +
+  scale_x_reverse(breaks = \(x) unique(round(pretty(x, n = 10)))) +   # integer breaks
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1.15),
+                     breaks = seq(0, 1, 0.2)) +
+  labs(x = "Species remaining", y = "Joint prevalence (% of all samples)",
+       title = "Core cohesion: ih >= 20, membership >= 95%",
+       subtitle = sprintf("Greedy removal; label = species just dropped | k%d | n_metag = %d",
+                          ksize, n_metag)) +
+  coord_cartesian(clip = "off") +                     # let labels run past the panel edge
+  theme_minimal(base_size = 12) +
+  theme(plot.margin = margin(5.5, 60, 5.5, 5.5))      # room on the right for the last label
+
+plot_cohesion
+```
