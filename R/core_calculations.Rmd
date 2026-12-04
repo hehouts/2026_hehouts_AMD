@@ -11,7 +11,7 @@ All slow steps live here. Results are written to files, and `core_plots.Rmd` rea
 requires:
   `../manysearch/SRR*_k21.csv` (raw manysearch output, one file per metagenome; `_k31` files are ignored for now)
 generates:
-  `../manysearch/manysearch_k21_min_ih3_min_metag3.parquet` (slim hits table, rebuilt only when stale)
+  `../manysearch/manysearch_k21_min_ih3_min_metag3.rds` (slim hits table, R binary format, rebuilt only when stale)
   `./core_prevalence/prevalence_table.csv`
   `./core_prevalence/core_counts.csv`
   `./core_prevalence/core_species_min_ih20_min_freq90.csv`
@@ -52,7 +52,6 @@ Rule 2 only removes genomes seen in fewer than 3 of ~103 metagenomes (< 3% preva
 ```{r setup, message = FALSE, warning = FALSE}
 knitr::opts_chunk$set(echo = TRUE)
 library(tidyverse)
-library(arrow)   # install.packages("arrow") if missing; parquet loads much faster than a 1 GB CSV
 ```
 
 ## Parameters
@@ -78,7 +77,7 @@ stopifnot(all(min_ih_cuts >= build_min_ih),
 
 in_dir    <- "../manysearch"
 out_dir   <- "./core_prevalence"
-hits_file <- file.path(in_dir, sprintf("manysearch_k%d_min_ih%d_min_metag%d.parquet",
+hits_file <- file.path(in_dir, sprintf("manysearch_k%d_min_ih%d_min_metag%d.rds",
                                        ksize, build_min_ih, min_metag))
 
 srr_files <- list.files(in_dir, pattern = sprintf("^SRR.*_k%d\\.csv$", ksize), full.names = TRUE)
@@ -93,7 +92,7 @@ cat("Levels:   ", paste(levels, collapse = ", "), "\n")
 
 ## 1. Build the slim hits table (slow, only when stale)
 
-Rebuilt if the parquet file is missing, or if any `SRR*_k<ksize>.csv` is newer than it. Changing `ksize`, `build_min_ih` or `min_metag` changes the file name, which also triggers a rebuild. Deleting an SRR does not trigger one, so `touch ../manysearch/SRR*_k21.csv` afterward.
+Rebuilt if the `.rds` file is missing, or if any `SRR*_k<ksize>.csv` is newer than it. Changing `ksize`, `build_min_ih` or `min_metag` changes the file name, which also triggers a rebuild. Deleting an SRR does not trigger one, so `touch ../manysearch/SRR*_k21.csv` afterward.
 
 Each SRR CSV is read once, only 3 columns, and filtered right away. Only the small filtered pieces are held in memory.
 
@@ -128,7 +127,7 @@ if (need_build) {
 
   # temp file + rename, so a crash never leaves a "finished" file
   tmp <- paste0(hits_file, ".tmp")
-  write_parquet(hits, tmp)
+  saveRDS(hits, tmp, compress = FALSE)   # uncompressed: bigger on disk, much faster to load
   file.rename(tmp, hits_file)
 
   cat(sprintf("%d of %d genomes kept (>= %d ih in >= %d metagenomes)\n",
@@ -136,7 +135,7 @@ if (need_build) {
   cat(format(nrow(hits), big.mark = ","), "rows written to", normalizePath(hits_file),
       "in", round(as.numeric(difftime(Sys.time(), t0, units = "mins")), 1), "min\n")
 } else {
-  hits <- read_parquet(hits_file)
+  hits <- readRDS(hits_file)
   cat(sprintf('"%s" up to date (last built %s), loaded %s rows\n',
               normalizePath(hits_file), format(file.mtime(hits_file), "%Y-%m-%d %H:%M"),
               format(nrow(hits), big.mark = ",")))
