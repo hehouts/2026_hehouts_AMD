@@ -104,7 +104,8 @@ for (ksize in ksizes) {
   }
 
   specs <- bind_rows(
-    expand_grid(gate_ih = gate_cuts, recov_ih = NA_real_, method = "strict only"),
+    # strict at every gate AND every recovery floor (strict at the floor is R2's upper bound)
+    expand_grid(gate_ih = sort(union(gate_cuts, recov_cuts)), recov_ih = NA_real_, method = "strict only"),
     expand_grid(gate_ih = gate_cuts, recov_ih = recov_cuts, method = "recovered") %>%
       filter(recov_ih < gate_ih)
   ) %>% crossing(level = levels)
@@ -161,20 +162,38 @@ recovery_counts %>%
 
 ## 3. Recovery gain at the focal settings
 
-Per species: prevalence with recovery minus strict prevalence, at `focal_gate` / `focal_recov`. A full join keeps species found only by strict, so negative gains show up too (genomes that meet the gate in fewer than `gate_min_srr` metagenomes are not eligible for recovery).
+One row per species per ksize, with three prevalences at the focal settings:
+
+- `freq_gate`: strict at `focal_gate` (the strict lower bound)
+- `freq_recovered`: recovered at `focal_gate` / `focal_recov`
+- `freq_floor`: strict at `focal_recov`, i.e. as if the recovery floor were the gate (the upper bound)
+
+Recovery only counts hits `>= focal_recov`, and only from genomes that pass the gate, so `freq_recovered <= freq_floor` always. For core species, `freq_recovered >= freq_gate` too: a species core at the gate passes the gate in far more than `gate_min_srr` metagenomes, and the references are one pangenome sketch per species.
 
 ```{r gain}
 gain <- recovery_prevalence %>%
-  filter(level == "species", gate_ih == focal_gate,
-         method == "strict only" | recov_ih == focal_recov) %>%
-  select(ksize, taxon, method, freq) %>%
-  pivot_wider(names_from = method, values_from = freq, values_fill = 0) %>%
-  rename(freq_strict = `strict only`, freq_recovered = recovered) %>%
-  mutate(gain = freq_recovered - freq_strict,
-         status = case_when(freq_strict >= focal_freq                           ~ "core either way",
-                            freq_recovered >= focal_freq                        ~ "core only with recovery",
-                            TRUE                                                ~ "not core")) %>%
+  filter(level == "species",
+         (method == "strict only" & gate_ih == focal_gate)                         |
+         (method == "recovered"   & gate_ih == focal_gate & recov_ih == focal_recov) |
+         (method == "strict only" & gate_ih == focal_recov)) %>%
+  mutate(which = case_when(method == "recovered"   ~ "freq_recovered",
+                           gate_ih == focal_gate   ~ "freq_gate",
+                           TRUE                    ~ "freq_floor")) %>%
+  select(ksize, taxon, which, freq) %>%
+  pivot_wider(names_from = which, values_from = freq, values_fill = 0) %>%
+  mutate(gain   = freq_recovered - freq_gate,
+         status = case_when(freq_gate      >= focal_freq ~ "core either way",
+                            freq_recovered >= focal_freq ~ "core only with recovery",
+                            TRUE                         ~ "not core")) %>%
   arrange(ksize, desc(gain))
+
+# check the bounds hold
+stopifnot(all(gain$freq_recovered <= gain$freq_floor + 1e-12))
+below <- filter(gain, freq_gate >= focal_freq, freq_recovered < freq_gate)
+if (nrow(below) > 0) {
+  cat(nrow(below), "core species have LOWER prevalence with recovery than strict (lower bound broken):\n")
+  print(below)
+}
 
 gain %>% count(ksize, status) %>% print()
 gain %>% filter(status == "core only with recovery") %>% print(n = Inf)
@@ -198,7 +217,7 @@ for (f in names(outputs)) {
 
 ```{r plot-r1, fig.width = 12, fig.height = 5}
 r1_data <- recovery_counts %>%
-  filter(level == "species") %>%
+  filter(level == "species", gate_ih %in% gate_cuts) %>%   # strict-at-floor rows are for R2 only
   mutate(series = if_else(method == "strict only", "strict", paste0("recov ", recov_ih)),
          series = factor(series, levels = c(paste0("recov ", sort(recov_cuts)), "strict")),
          min_freq = factor(min_freq))
@@ -227,20 +246,39 @@ ggsave(file.path(plot_dir, "R1_core_species_strict_vs_recovered.png"), plot_r1, 
 
 ## Plot R2: Species gained by recovery
 
-- Species near the focal prevalence threshold: strict prevalence (dot) to recovered prevalence (arrow head), at `focal_gate` / `focal_recov`. Dashed line = `focal_freq`.
-
-```{r plot-r2, fig.width = 9, fig.height = 9}
-# species within this band below focal_freq (strict), or that cross it with recovery
-r2_band <- 0.15
+```{r plot-r2, fig.width = 9, fig.height = 12}
+# ---------------------------------------------------------------------------------------
+# WHAT THIS PLOT SHOWS
+#
+# Which species are core (prevalence >= focal_freq) with recovery, compared with the two
+# strict versions it sits between, at focal_gate / focal_recov:
+#
+#   dot        = strict at the gate     (hits >= focal_gate only)            lower bound
+#   arrow head = recovered              (gate passed, then hits >= focal_recov)
+#   open ring  = strict at the floor    (hits >= focal_recov, no gate at all) upper bound
+#
+# WHICH SPECIES ARE SHOWN
+#
+# Every species that is core under strict at the recovery floor (freq_floor >= focal_freq).
+# That is every species recovery could possibly make core: recovery uses a subset of the
+# floor's hits, so it can never be more prevalent than the floor. It includes every species
+# that is core at the gate. No top-N cap; nothing in that set is dropped.
+#
+# COLORS
+#
+#   mustard = core at the gate already (core either way)
+#   rust    = core only with recovery (below the line at the gate, crosses it with recovery)
+#   grey    = not core even with recovery (only the floor reaches the line)
+#
+# ORDER: by recovered prevalence in k21, ties broken by k31, highest at the top.
+# One row per species across both panels, so a species core at the floor in only one
+# ksize has a row in the other panel too.
+# ---------------------------------------------------------------------------------------
 
 r2_data <- gain %>%
-  filter(freq_recovered >= focal_freq - r2_band) %>%
-  group_by(ksize) %>%
-  slice_max(freq_recovered, n = 40, with_ties = FALSE) %>%
-  ungroup() %>%
+  filter(freq_floor >= focal_freq) %>%
   mutate(taxon = str_remove(taxon, "^s__"))
 
-# species order: by recovered prevalence in k21, ties broken by k31 (highest at the top)
 r2_order <- r2_data %>%
   select(ksize, taxon, freq_recovered) %>%
   pivot_wider(names_from = ksize, values_from = freq_recovered,
@@ -250,53 +288,48 @@ r2_order <- r2_data %>%
 
 r2_data <- mutate(r2_data, taxon = factor(taxon, levels = r2_order))
 
-# arrow colors
+r2_data %>% count(ksize, status) %>% print()
+
 r2_colors <- c("core either way"         = pal[1],   # mustard #ffce1b
                "core only with recovery" = pal[2],   # rust #b56036
                "not core"                = "grey60")
 
-plot_r2 <- ggplot(r2_data, aes(y = taxon)) +
-  geom_vline(xintercept = focal_freq, linetype = "dashed", color = "grey50") +
-  geom_segment(aes(x = freq_strict, xend = freq_recovered, yend = taxon, color = status),
-               arrow = arrow(length = unit(0.15, "cm")), linewidth = 0.6) +
-  geom_point(aes(x = freq_strict, color = status), size = 1.8) +
-  scale_color_manual(values = r2_colors, name = NULL) +
-  scale_x_continuous(labels = scales::percent) +
-  facet_wrap(~ ksize, labeller = \(x) lapply(x, \(k) paste0("k", k))) +
-  labs(x = "Prevalence (% of metagenomes)", y = NULL,
-       title = "R2: Species Gained by Recovery",
-       subtitle = sprintf("gate %d, recovery %d, threshold %s", focal_gate, focal_recov, pct(focal_freq))) +
-  theme_minimal(base_size = 11) +
-  theme(legend.position = "top",
-        strip.text = element_text(face = "bold", color = col_strip))
+# draws R2 for whatever rows it is given (both ksizes, or one)
+plot_r2_fn <- function(d, title) {
+  ggplot(d, aes(y = taxon)) +
+    geom_vline(xintercept = focal_freq, linetype = "dashed", color = "grey50") +
+    geom_point(aes(x = freq_floor), shape = 1, size = 1.8, color = "grey40") +   # upper bound
+    geom_segment(aes(x = freq_gate, xend = freq_recovered, yend = taxon, color = status),
+                 arrow = arrow(length = unit(0.15, "cm")), linewidth = 0.6) +
+    geom_point(aes(x = freq_gate, color = status), size = 1.8) +                  # lower bound
+    scale_color_manual(values = r2_colors, name = NULL) +
+    scale_x_continuous(labels = scales::percent) +
+    labs(x = "Prevalence (% of metagenomes)", y = NULL, title = title,
+         subtitle = sprintf("dot = strict at gate %d | arrow = recovered to %d | ring = strict at %d | line = %s",
+                            focal_gate, focal_recov, focal_recov, pct(focal_freq))) +
+    theme_minimal(base_size = 11) +
+    theme(legend.position = "top",
+          strip.text = element_text(face = "bold", color = col_strip))
+}
+
+plot_r2 <- plot_r2_fn(r2_data, "R2: Species Gained by Recovery") +
+  facet_wrap(~ ksize, labeller = \(x) lapply(x, \(k) paste0("k", k)))
 
 plot_r2
-ggsave(file.path(plot_dir, "R2_species_recovery_gain.png"), plot_r2, width = 9, height = 9, dpi = 300)
+ggsave(file.path(plot_dir, "R2_species_recovery_gain.png"), plot_r2, width = 9, height = 12, dpi = 300)
 ```
 
 ## Plot R2 (k31): Species gained by recovery, k31 only
 
-- Same as R2, k31 panel only, same species order (k21 then k31).
+- Same as R2, k31 panel only, same species selection and order (k21 then k31).
 
-```{r plot-r2-k31, fig.width = 9, fig.height = 9}
+```{r plot-r2-k31, fig.width = 9, fig.height = 12}
 r2_k31 <- filter(r2_data, ksize == 31)
 if (nrow(r2_k31) == 0) stop("No k31 rows in gain. Is 31 in ksizes?")
 
-plot_r2_k31 <- ggplot(r2_k31, aes(y = taxon)) +
-  geom_vline(xintercept = focal_freq, linetype = "dashed", color = "grey50") +
-  geom_segment(aes(x = freq_strict, xend = freq_recovered, yend = taxon, color = status),
-               arrow = arrow(length = unit(0.15, "cm")), linewidth = 0.6) +
-  geom_point(aes(x = freq_strict, color = status), size = 1.8) +
-  scale_color_manual(values = r2_colors, name = NULL) +
-  scale_x_continuous(labels = scales::percent) +
-  labs(x = "Prevalence (% of metagenomes)", y = NULL,
-       title = "R2 (k31): Species Gained by Recovery",
-       subtitle = sprintf("gate %d, recovery %d, threshold %s",
-                          focal_gate, focal_recov, pct(focal_freq))) +
-  theme_minimal(base_size = 11) +
-  theme(legend.position = "top")
+plot_r2_k31 <- plot_r2_fn(r2_k31, "R2 (k31): Species Gained by Recovery")
 
 plot_r2_k31
 ggsave(file.path(plot_dir, "R2_k31_species_recovery_gain.png"), plot_r2_k31,
-       width = 9, height = 9, dpi = 300)
+       width = 9, height = 12, dpi = 300)
 ```
