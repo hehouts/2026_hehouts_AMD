@@ -139,6 +139,9 @@ y_max <- 200
 
 # dodge, shared by the bars and labels so they line up
 dodge <- position_dodge(width = 0.8, preserve = "single")
+# labels use the same width without preserve = "single" (text has no width, so
+# preserve = "single" warns "no non-missing arguments to max"); positions still match the bars
+dodge_text <- position_dodge(width = 0.8)
 
 # PNG size for the A plots (one row of min_ih panels)
 a_width  <- 12   # inches
@@ -158,7 +161,7 @@ plot_core_by_ih <- function(lvl, k) {
     geom_col(position = dodge, width = 0.7) +
     # large counts inside the bar at the bottom (y = 0), small counts above the bar
     geom_text(aes(y = if_else(n_core > label_split, 0, n_core), label = n_core),
-              position = dodge, angle = 90, hjust = -0.15, vjust = 0.5,
+              position = dodge_text, angle = 90, hjust = -0.15, vjust = 0.5,
               size = 3, color = "navy") +
     scale_fill_manual(values = c("strict only" = tan, "recovered" = brown), guide = "none") +
     scale_x_discrete(labels = \(x) pct(as.numeric(x))) +
