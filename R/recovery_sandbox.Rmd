@@ -19,6 +19,7 @@ generates:
   `./recovery/recovery_counts.csv`
   `./plots/R1_core_species_strict_vs_recovered.png`
   `./plots/R2_species_recovery_gain.png`
+  `./plots/R2_k31_species_recovery_gain.png`
 
 **Recovery floor:** the slim hits table only keeps hits with `>= build_min_ih` (3), so `recov_ih` can't go below 3 here. The old sandbox used `recov_ih = 1`, from a build CSV that kept 1–2 ih hits. To try 1, rebuild the slim table with `build_min_ih <- 1` in `core_calculations.Rmd` (much bigger file).
 
@@ -30,7 +31,7 @@ library(tidyverse)
 ## Parameters
 
 ```{r params}
-ksizes       <- c(21)          # c(21, 31) once k31 is built
+ksizes       <- c(21, 31)      # each ksize is a separate analysis
 build_min_ih <- 3              # must match the slim hits file name from core_calculations.Rmd
 
 gate_cuts     <- c(10, 20, 50, 75)                 # gate_ih values
@@ -199,16 +200,17 @@ for (f in names(outputs)) {
 r1_data <- recovery_counts %>%
   filter(level == "species") %>%
   mutate(series = if_else(method == "strict only", "strict", paste0("recov ", recov_ih)),
-         series = factor(series, levels = c("strict", paste0("recov ", sort(recov_cuts, decreasing = TRUE)))),
+         series = factor(series, levels = c(paste0("recov ", sort(recov_cuts)), "strict")),
          min_freq = factor(min_freq))
 
-r1_fill <- setNames(c(col_strict, pal[seq_along(recov_cuts)]), levels(r1_data$series))
+r1_fill <- setNames(c(pal[seq_along(recov_cuts)], col_strict), levels(r1_data$series))
 
 plot_r1 <- ggplot(r1_data, aes(x = min_freq, y = n_core, fill = series)) +
   geom_col(position = position_dodge(width = 0.85, preserve = "single"), width = 0.8) +
   scale_fill_manual(values = r1_fill, name = NULL) +
   scale_x_discrete(labels = \(x) pct(as.numeric(x))) +
   scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
+  coord_cartesian(ylim = c(0, 100)) +
   facet_grid(ksize ~ gate_ih, labeller = labeller(ksize = \(x) paste0("k", x), gate_ih = label_both)) +
   labs(x = "Minimum prevalence (% of metagenomes)", y = "Core species",
        title = "R1: Core Species, Strict vs Recovered",
@@ -236,16 +238,29 @@ r2_data <- gain %>%
   group_by(ksize) %>%
   slice_max(freq_recovered, n = 40, with_ties = FALSE) %>%
   ungroup() %>%
-  mutate(taxon = fct_reorder(str_remove(taxon, "^s__"), freq_recovered))
+  mutate(taxon = str_remove(taxon, "^s__"))
+
+# species order: by recovered prevalence in k21, ties broken by k31 (highest at the top)
+r2_order <- r2_data %>%
+  select(ksize, taxon, freq_recovered) %>%
+  pivot_wider(names_from = ksize, values_from = freq_recovered,
+              names_prefix = "k", values_fill = 0) %>%
+  arrange(k21, k31) %>%
+  pull(taxon)
+
+r2_data <- mutate(r2_data, taxon = factor(taxon, levels = r2_order))
+
+# arrow colors
+r2_colors <- c("core either way"         = pal[1],   # mustard #ffce1b
+               "core only with recovery" = pal[2],   # rust #b56036
+               "not core"                = "grey60")
 
 plot_r2 <- ggplot(r2_data, aes(y = taxon)) +
   geom_vline(xintercept = focal_freq, linetype = "dashed", color = "grey50") +
   geom_segment(aes(x = freq_strict, xend = freq_recovered, yend = taxon, color = status),
                arrow = arrow(length = unit(0.15, "cm")), linewidth = 0.6) +
   geom_point(aes(x = freq_strict, color = status), size = 1.8) +
-  scale_color_manual(values = c("core either way" = col_strict,
-                                "core only with recovery" = pal[2],
-                                "not core" = "grey60"), name = NULL) +
+  scale_color_manual(values = r2_colors, name = NULL) +
   scale_x_continuous(labels = scales::percent) +
   facet_wrap(~ ksize, labeller = \(x) lapply(x, \(k) paste0("k", k))) +
   labs(x = "Prevalence (% of metagenomes)", y = NULL,
@@ -257,4 +272,31 @@ plot_r2 <- ggplot(r2_data, aes(y = taxon)) +
 
 plot_r2
 ggsave(file.path(plot_dir, "R2_species_recovery_gain.png"), plot_r2, width = 9, height = 9, dpi = 300)
+```
+
+## Plot R2 (k31): Species gained by recovery, k31 only
+
+- Same as R2, k31 panel only, same species order (k21 then k31).
+
+```{r plot-r2-k31, fig.width = 9, fig.height = 9}
+r2_k31 <- filter(r2_data, ksize == 31)
+if (nrow(r2_k31) == 0) stop("No k31 rows in gain. Is 31 in ksizes?")
+
+plot_r2_k31 <- ggplot(r2_k31, aes(y = taxon)) +
+  geom_vline(xintercept = focal_freq, linetype = "dashed", color = "grey50") +
+  geom_segment(aes(x = freq_strict, xend = freq_recovered, yend = taxon, color = status),
+               arrow = arrow(length = unit(0.15, "cm")), linewidth = 0.6) +
+  geom_point(aes(x = freq_strict, color = status), size = 1.8) +
+  scale_color_manual(values = r2_colors, name = NULL) +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Prevalence (% of metagenomes)", y = NULL,
+       title = "R2 (k31): Species Gained by Recovery",
+       subtitle = sprintf("gate %d, recovery %d, threshold %s",
+                          focal_gate, focal_recov, pct(focal_freq))) +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "top")
+
+plot_r2_k31
+ggsave(file.path(plot_dir, "R2_k31_species_recovery_gain.png"), plot_r2_k31,
+       width = 9, height = 9, dpi = 300)
 ```
