@@ -54,6 +54,9 @@ png_dpi    <- 300
 # colors from RColorBrewer YlOrBr, skipping the palest shades
 ylorbr <- RColorBrewer::brewer.pal(9, "YlOrBr")
 
+# brown, panel headers (#993404)
+brown <- ylorbr[8]
+
 # x-axis labels for prevalence cutoffs, e.g. 0.999 -> "99.9%"
 pct <- \(x) paste0(signif(x * 100, 3), "%")
 
@@ -111,27 +114,42 @@ cat("min_freq:", calc_params$min_freq_cuts[1], "\n")
 
 - **input files:** the number of core taxa for every combination of intersect-hash cutoff, prevalence cutoff, and level (species or genus), from `core_calculations.Rmd`
 - **input file names:** `./core_prevalence/core_counts.csv`, `./core_prevalence/calc_params.csv`
-- **plot attributes:** grouped bar chart, total core species (y) by prevalence cutoff `min_freq` (x), one bar per `min_ih` cutoff within each group. The count is labeled above each bar. One panel per ksize, stacked, shared y-axis. Saved as `./plots/A_core_species_by_prevalence.png`.
+- **plot attributes:** grouped bar chart, total core species (y) by prevalence cutoff `min_freq` (x), one bar per `min_ih` cutoff within each group. Counts above `label_split` are labeled inside the bar at the bottom, smaller counts above the bar. One panel per ksize, stacked, shared y-axis. Saved as `./plots/A_core_species_by_prevalence.png`.
 
 ```{r plot-a}
+# counts above this are labeled inside the bar, at the bottom; at or below it, above the bar
+label_split <- 200
+
+# y-axis limit (NA = fit the data)
+y_max <- NA
+
+# dodge, shared by the bars and labels so they line up
+dodge <- position_dodge(width = 0.85)
+
 plot_a_data <- core_counts %>%
   filter(level == "species", method == "strict only") %>%
   mutate(min_ih = factor(min_ih))
 
 plot_a <- ggplot(plot_a_data, aes(x = factor(min_freq), y = n_core, fill = min_ih)) +
-  geom_col(position = position_dodge(width = 0.85), width = 0.8) +
-  geom_text(aes(label = n_core), position = position_dodge(width = 0.85),
-            vjust = -0.4, size = 2.8) +
+  geom_col(position = dodge, width = 0.8) +
+  # label position: large counts inside the bar at the bottom (y = 0), small counts above the bar
+  # (one text layer for all bars, so the labels dodge exactly like the bars)
+  geom_text(aes(y = if_else(n_core > label_split, 0, n_core), label = n_core, group = min_ih),
+            position = dodge,
+            angle = 90, hjust = -0.15, vjust = 0.5, size = 3, color = "navy") +
   scale_x_discrete(labels = \(x) pct(as.numeric(x))) +
   scale_fill_manual(values = ylorbr[c(3, 4, 6, 7, 9)]) +
-  scale_y_continuous(expand = expansion(mult = c(0, 0.08))) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +
+  coord_cartesian(ylim = c(0, y_max)) +
   labs(x = "Minimum prevalence (% of metagenomes)", y = "Core species",
        fill = "min_ih",
        title = "Core species by prevalence cutoff",
        subtitle = "Strict only, one bar per min_ih cutoff") +
   facet_wrap(~ k_label, ncol = 1) +   # one panel per ksize, stacked; y-axis shared (default)
   theme_minimal(base_size = 12) +
-  theme(panel.grid.major.x = element_blank())
+  theme(legend.position = "top",
+        strip.text = element_text(face = "bold", color = brown),
+        panel.grid.major.x = element_blank())
 
 plot_a
 save_png(plot_a, "A_core_species_by_prevalence.png")
@@ -141,27 +159,42 @@ save_png(plot_a, "A_core_species_by_prevalence.png")
 
 - **input files:** the number of core taxa for every combination of intersect-hash cutoff, prevalence cutoff, and level (species or genus), from `core_calculations.Rmd`
 - **input file names:** `./core_prevalence/core_counts.csv`, `./core_prevalence/calc_params.csv`
-- **plot attributes:** grouped bar chart, total core genera (y) by prevalence cutoff `min_freq` (x), one bar per `min_ih` cutoff within each group. The count is labeled above each bar. One panel per ksize, stacked, shared y-axis. Saved as `./plots/B_core_genera_by_prevalence.png`.
+- **plot attributes:** grouped bar chart, total core genera (y) by prevalence cutoff `min_freq` (x), one bar per `min_ih` cutoff within each group. Counts above `label_split` are labeled inside the bar at the bottom, smaller counts above the bar. One panel per ksize, stacked, shared y-axis. Saved as `./plots/B_core_genera_by_prevalence.png`.
 
 ```{r plot-b}
+# counts above this are labeled inside the bar, at the bottom; at or below it, above the bar
+label_split <- 200
+
+# y-axis limit (NA = fit the data)
+y_max <- NA
+
+# dodge, shared by the bars and labels so they line up
+dodge <- position_dodge(width = 0.85)
+
 plot_b_data <- core_counts %>%
   filter(level == "genus", method == "strict only") %>%
   mutate(min_ih = factor(min_ih))
 
 plot_b <- ggplot(plot_b_data, aes(x = factor(min_freq), y = n_core, fill = min_ih)) +
-  geom_col(position = position_dodge(width = 0.85), width = 0.8) +
-  geom_text(aes(label = n_core), position = position_dodge(width = 0.85),
-            vjust = -0.4, size = 2.8) +
+  geom_col(position = dodge, width = 0.8) +
+  # label position: large counts inside the bar at the bottom (y = 0), small counts above the bar
+  # (one text layer for all bars, so the labels dodge exactly like the bars)
+  geom_text(aes(y = if_else(n_core > label_split, 0, n_core), label = n_core, group = min_ih),
+            position = dodge,
+            angle = 90, hjust = -0.15, vjust = 0.5, size = 3, color = "navy") +
   scale_x_discrete(labels = \(x) pct(as.numeric(x))) +
   scale_fill_manual(values = ylorbr[c(3, 4, 6, 7, 9)]) +
-  scale_y_continuous(expand = expansion(mult = c(0, 0.08))) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +
+  coord_cartesian(ylim = c(0, y_max)) +
   labs(x = "Minimum prevalence (% of metagenomes)", y = "Core genera",
        fill = "min_ih",
        title = "Core genera by prevalence cutoff",
        subtitle = "Strict only, one bar per min_ih cutoff") +
   facet_wrap(~ k_label, ncol = 1) +   # one panel per ksize, stacked; y-axis shared (default)
   theme_minimal(base_size = 12) +
-  theme(panel.grid.major.x = element_blank())
+  theme(legend.position = "top",
+        strip.text = element_text(face = "bold", color = brown),
+        panel.grid.major.x = element_blank())
 
 plot_b
 save_png(plot_b, "B_core_genera_by_prevalence.png")
@@ -188,7 +221,9 @@ plot_c <- ggplot(plot_c_data, aes(x = factor(min_ih), y = n_core,
        title = "Core species by intersect-hash cutoff",
        subtitle = "Strict only, one line per prevalence cutoff") +
   facet_wrap(~ k_label, ncol = 1) +   # one panel per ksize, stacked; y-axis shared (default)
-  theme_minimal(base_size = 12)
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "top",
+        strip.text = element_text(face = "bold", color = brown))
 
 plot_c
 save_png(plot_c, "C_core_species_by_min_ih.png")
