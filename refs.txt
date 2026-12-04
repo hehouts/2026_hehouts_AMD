@@ -1,0 +1,17 @@
+useful refs:
+
+exploration of the basic 17 species (incl ecoli)
+https://github.com/dib-lab/2026-pancoding-core/blob/main/notebooks/explore-manysearch.ipynb
+
+
+exploration of the labeled pig gut samples MISSING many of the 17
+https://github.com/dib-lab/2026-pancoding-core/blob/main/notebooks/explore-manysearch-missing-core.ipynb
+
+search of the 700,000 with the 16 shows that they are heavily enriched for pig
+https://github.com/dib-lab/2026-pancoding-core/blob/main/notebooks/branchwater-figure.ipynb
+
+(incomplete) exploration of the have-many-of-the-16 but are not labeled as pig
+https://github.com/dib-lab/2026-pancoding-core/blob/main/notebooks/branchwater-explore-other.ipynb
+
+https://github.com/dib-lab/2026-pancoding-core/blob/main/scripts/add-pvals-to-manysearch.py
+The ‘against’ sketches - should be possible to just give it a file containing paths to all the things you searched.
