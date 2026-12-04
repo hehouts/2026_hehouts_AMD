@@ -14,12 +14,17 @@ Brings back the "recovered" method from the old sandbox (`sandbox/02_core_preval
 
 requires (from `core_calculations.Rmd`):
   `../manysearch/manysearch_k<ksize>_min_ih<build_min_ih>.rds` (slim hits table, one per ksize)
+requires (sourmash manifests, see `sandbox/04_strict_only_pval.Rmd`), only when `use_pval` is TRUE:
+  `../manysearch/gtdb_manifest.csv` (query sizes, `sourmash sig manifest` on the GTDB CDS species zip)
+  `../manysearch/metag_manifest.csv` (metagenome sizes, `sourmash sig collect ... -F csv`)
 generates:
   `./recovery/recovery_prevalence.csv`
   `./recovery/recovery_counts.csv`
   `./plots/R1_core_species_strict_vs_recovered.png`
   `./plots/R2_species_recovery_gain.png`
   `./plots/R2_k31_species_recovery_gain.png`
+
+**P-value filter (`use_pval`):** before anything else, every hit gets a p-value: the chance of seeing at least that many shared hashes by random k-mer collision, given the query sketch size and the metagenome size (same test as `dib-lab/2026-pancoding-core/scripts/add-pvals-to-manysearch.py`). P-values are adjusted for the number of tests (every query × metagenome pair, not just the rows with hits), and hits with adjusted p above `pval_max` are dropped. Everything after that (gate, recovery, strict at the floor, R1, R2) only sees significant hits. This mostly bites on the weak hits that recovery and the floor let in; hits at the gate are almost always significant. It does not guard against hits from close relatives, only from chance.
 
 **Recovery floor:** the slim hits table only keeps hits with `>= build_min_ih` (3), so `recov_ih` can't go below 3 here. The old sandbox used `recov_ih = 1`, from a build CSV that kept 1–2 ih hits. To try 1, rebuild the slim table with `build_min_ih <- 1` in `core_calculations.Rmd` (much bigger file).
 
@@ -39,6 +44,14 @@ recov_cuts    <- c(3, 10)                          # recov_ih values (only pairs
 gate_min_srr  <- 3                                 # metagenomes that must pass the gate (1 = any one)
 min_freq_cuts <- c(0.80, 0.85, 0.90, 0.95, 0.999)  # prevalence thresholds
 levels        <- c("species", "genus")
+
+# p-value filter on hits (applied to every method; see the note at the top)
+use_pval     <- TRUE
+pval_adjust  <- "BH"      # "BH" (false discovery rate), "bonferroni", or "none" (fixed threshold, as in 04)
+pval_max     <- 0.01      # keep hits with adjusted p <= this (e.g. 0.01 for BH, 0.05 for bonferroni, 1e-6 for none)
+scaled       <- 1000      # sketch scaled value
+query_manifest <- "../manysearch/gtdb_manifest.csv"
+metag_manifest <- "../manysearch/metag_manifest.csv"
 
 # focal settings for the gain table and plot R2
 focal_gate  <- 20
@@ -79,6 +92,36 @@ for (ksize in ksizes) {
   n_metag <- length(list.files(in_dir, pattern = sprintf("^SRR.*_k%d\\.csv$", ksize)))
 
   hits <- readRDS(hits_file)
+
+  # ---- p-value filter ---------------------------------------------------------
+  if (use_pval) {
+    # manifests start with a "# SOURMASH-MANIFEST" line, hence skip = 1
+    query_sizes <- read_csv(query_manifest, skip = 1, show_col_types = FALSE) %>%
+      filter(ksize == !!ksize) %>% distinct(query_name = name, query_size = n_hashes)
+    metag_sizes <- read_csv(metag_manifest, skip = 1, show_col_types = FALSE) %>%
+      filter(ksize == !!ksize) %>% distinct(match_name = name, metag_size = n_hashes)
+
+    hits <- hits %>%
+      left_join(query_sizes, by = "query_name") %>%
+      left_join(metag_sizes, by = "match_name")
+    n_missing <- sum(is.na(hits$query_size) | is.na(hits$metag_size))
+    if (n_missing > 0) stop(n_missing, " hits have no query or metagenome size; names don't match the manifests")
+
+    # chance one query hash is in the metagenome by accident, then binomial upper tail
+    n_tests <- nrow(query_sizes) * n_metag   # every query x metagenome pair was tested
+    hits <- hits %>%
+      mutate(r    = pmin(2 * 4^-ksize * metag_size * scaled, 1),
+             pval = pbinom(intersect_hashes - 1, query_size, r, lower.tail = FALSE),
+             padj = if (pval_adjust == "none") pval else p.adjust(pval, method = pval_adjust, n = n_tests))
+
+    n_before <- nrow(hits)
+    cat(sprintf("p-value filter (%s, <= %g, %s tests): ", pval_adjust, pval_max, format(n_tests, big.mark = ",")))
+    cat("smallest ih kept:", min(hits$intersect_hashes[hits$padj <= pval_max]),
+        "| largest ih dropped:", suppressWarnings(max(hits$intersect_hashes[hits$padj > pval_max])), "\n")
+    hits <- hits %>% filter(padj <= pval_max) %>% select(query_name, match_name, intersect_hashes)
+    cat(sprintf("  kept %s of %s hits\n", format(nrow(hits), big.mark = ","), format(n_before, big.mark = ",")))
+    rm(query_sizes, metag_sizes)
+  }
   genome_key <- tibble(query_name = unique(hits$query_name)) %>%
     mutate(species_name = word(str_trim(query_name), 2, 3),
            genus_name   = word(str_trim(query_name), 2))
@@ -260,6 +303,9 @@ ggsave(file.path(plot_dir, "R1_core_species_strict_vs_recovered.png"), plot_r1, 
 # WHICH SPECIES ARE SHOWN
 #
 # Every species that is core under strict at the recovery floor (freq_floor >= focal_freq).
+# If use_pval is TRUE, every prevalence here (gate, recovered, floor) only counts hits that
+# pass the p-value filter, so a species only makes the cut if its weak hits are more than
+# random k-mer collisions.
 # That is every species recovery could possibly make core: recovery uses a subset of the
 # floor's hits, so it can never be more prevalent than the floor. It includes every species
 # that is core at the gate. No top-N cap; nothing in that set is dropped.
@@ -305,8 +351,9 @@ plot_r2_fn <- function(d, title) {
     scale_color_manual(values = r2_colors, name = NULL) +
     scale_x_continuous(labels = scales::percent) +
     labs(x = "Prevalence (% of metagenomes)", y = NULL, title = title,
-         subtitle = sprintf("dot = strict at gate %d | arrow = recovered to %d | ring = strict at %d | line = %s",
-                            focal_gate, focal_recov, focal_recov, pct(focal_freq))) +
+         subtitle = sprintf("dot = strict at gate %d | arrow = recovered to %d | ring = strict at %d | line = %s%s",
+                            focal_gate, focal_recov, focal_recov, pct(focal_freq),
+                            if (use_pval) sprintf("\nhits with %s-adjusted p <= %g only", pval_adjust, pval_max) else "")) +
     theme_minimal(base_size = 11) +
     theme(legend.position = "top",
           strip.text = element_text(face = "bold", color = col_strip))
