@@ -17,7 +17,7 @@ set -e
 
 module load conda
 eval "$(conda shell.bash hook)"
-conda activate snakemake
+conda activate branchwater
 
 cd /group/ctbrowngrp6/2026_hehouts_AMD
 
@@ -27,5 +27,8 @@ snakemake \
     --keep-going \
     --rerun-incomplete \
     --printshellcmds \
+    --rerun-triggers mtime \
     --latency-wait 60 \
-    -j 100 
+    -j 103 
+    
+

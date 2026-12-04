@@ -3,6 +3,8 @@ title: "AMD core microbes, compute prevalence tables"
 date: "2026-11-09"
 output: html_document
 ---
+## TAKES SEVERAL MINUTES TO RUN
+## OUTPUTS ALREADY GENERATED IN core_prevalence/.!!!
 
 # Compute prevalence tables
 
