@@ -242,7 +242,8 @@ for (ksize in ksizes) {
 
 ```{r stack}
 prevalence_table <- bind_rows(prevalence_by_k) %>%
-  arrange(ksize, level, min_ih, desc(freq))
+  select(taxon, n_present, freq, level, ksize, min_ih, method) %>%   # column order
+  arrange(desc(n_present), taxon)                                    # most prevalent first, then A-Z
 
 calc_params <- bind_rows(params_by_k) %>%
   mutate(min_ih_cuts   = paste(min_ih_cuts, collapse = ";"),
