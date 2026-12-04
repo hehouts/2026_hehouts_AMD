@@ -18,13 +18,14 @@ requires (sourmash manifests, see `sandbox/04_strict_only_pval.Rmd`), only when 
   `../manysearch/gtdb_manifest.csv` (query sizes, `sourmash sig manifest` on the GTDB CDS species zip)
   `../manysearch/metag_manifest.csv` (metagenome sizes, `sourmash sig collect ... -F csv`)
 generates:
-  `./recovery/recovery_prevalence.csv`
-  `./recovery/recovery_counts.csv`
-  `./plots/R1_core_species_strict_vs_recovered.png`
-  `./plots/R2_species_recovery_gain.png`
-  `./plots/R2_k31_species_recovery_gain.png`
+  `./recovery/recovery_prevalence.csv`, `./recovery/recovery_counts.csv` (both with a `hits_used` column)
+  `./plots/R1_core_species_strict_vs_recovered_allhits.png`  (no p-value filter)
+  `./plots/R1p_core_species_strict_vs_recovered_pval.png`    (p-value filtered, k21)
+  `./plots/R2_species_recovery_gain_allhits.png`             (no p-value filter)
+  `./plots/R2p_species_recovery_gain_pval.png`               (p-value filtered, k21)
+  `./plots/R2_k31_species_recovery_gain_allhits.png`         (no p-value filter)
 
-**P-value filter (`use_pval`):** before anything else, every hit gets a p-value: the chance of seeing at least that many shared hashes by random k-mer collision, given the query sketch size and the metagenome size (same test as `dib-lab/2026-pancoding-core/scripts/add-pvals-to-manysearch.py`). P-values are adjusted for the number of tests (every query × metagenome pair, not just the rows with hits), and hits with adjusted p above `pval_max` are dropped. Everything after that (gate, recovery, strict at the floor, R1, R2) only sees significant hits. This mostly bites on the weak hits that recovery and the floor let in; hits at the gate are almost always significant. It does not guard against hits from close relatives, only from chance.
+**P-value filter (`use_pval`):** before anything else, every hit gets a p-value: the chance of seeing at least that many shared hashes by random k-mer collision, given the query sketch size and the metagenome size (same test as `dib-lab/2026-pancoding-core/scripts/add-pvals-to-manysearch.py`). P-values are adjusted for the number of tests (every query × metagenome pair, not just the rows with hits), and hits with adjusted p above `pval_max` are dropped. The filtered results are kept **alongside** the unfiltered ones (`hits_used` column), and only for ksizes in `pval_ksizes`; plots with a `p` in their name (R1p, R2p) use the filtered hits, all others use all hits. At k21 it removes a lot (about 90% of hits in the first run, including some with hundreds of ih): with deep metagenomes and large pangenome sketches, many k21 matches are expected by chance. At k31 chance matches are about a million times less likely. It does not guard against hits from close relatives, only from chance.
 
 **Recovery floor:** the slim hits table only keeps hits with `>= build_min_ih` (3), so `recov_ih` can't go below 3 here. The old sandbox used `recov_ih = 1`, from a build CSV that kept 1–2 ih hits. To try 1, rebuild the slim table with `build_min_ih <- 1` in `core_calculations.Rmd` (much bigger file).
 
@@ -82,69 +83,22 @@ pct <- \(x) paste0(signif(x * 100, 3), "%")
 
 Same per-ksize structure as `core_calculations.Rmd`: each ksize has its own hits and `n_metag`, and the big table is dropped before the next ksize.
 
+Every prevalence is computed twice, and tagged in the `hits_used` column:
+
+- `"all hits"`: every hit in the slim table (`>= build_min_ih`), no p-value filter. Every ksize.
+- `"p-value filtered"`: only hits with adjusted p `<= pval_max`. Only ksizes in `pval_ksizes` (k21 for now), and only if `use_pval` is TRUE.
+
+The plots never mix the two: each plot says in its title and subtitle which one it uses.
+
 ```{r per-ksize}
-prev_by_k <- list()
-
-for (ksize in ksizes) {
-  cat("\n==================== k", ksize, " ====================\n", sep = "")
-
-  hits_file <- file.path(in_dir, sprintf("manysearch_k%d_min_ih%d.rds", ksize, build_min_ih))
-  if (!file.exists(hits_file)) stop('"', hits_file, '" not found. Run core_calculations.Rmd first.')
-  n_metag <- length(list.files(in_dir, pattern = sprintf("^SRR.*_k%d\\.csv$", ksize)))
-
-  hits <- readRDS(hits_file)
-
-  # ---- p-value filter ---------------------------------------------------------
-  if (use_pval && !(ksize %in% pval_ksizes)) {
-    cat(sprintf("p-value filter: OFF for k%d (not in pval_ksizes); all hits kept\n", ksize))
-  }
-  if (use_pval && ksize %in% pval_ksizes) {
-    # manifests start with a "# SOURMASH-MANIFEST" line, hence skip = 1
-    query_sizes <- read_csv(query_manifest, skip = 1, show_col_types = FALSE) %>%
-      filter(ksize == !!ksize) %>% distinct(query_name = name, query_size = n_hashes)
-    metag_sizes <- read_csv(metag_manifest, skip = 1, show_col_types = FALSE) %>%
-      filter(ksize == !!ksize) %>% distinct(match_name = name, metag_size = n_hashes)
-
-    hits <- hits %>%
-      left_join(query_sizes, by = "query_name") %>%
-      left_join(metag_sizes, by = "match_name")
-    n_miss_q <- sum(is.na(hits$query_size))
-    n_miss_m <- sum(is.na(hits$metag_size))
-    if (n_miss_q + n_miss_m > 0) {
-      stop(sprintf(paste0("k%d: %d hits have no query size (%s has %d k%d rows), ",
-                          "%d hits have no metagenome size (%s has %d k%d rows). ",
-                          "Add k%d to the manifests or remove %d from pval_ksizes."),
-                   ksize, n_miss_q, query_manifest, nrow(query_sizes), ksize,
-                   n_miss_m, metag_manifest, nrow(metag_sizes), ksize, ksize, ksize))
-    }
-
-    # chance one query hash is in the metagenome by accident, then binomial upper tail
-    n_tests <- nrow(query_sizes) * n_metag   # every query x metagenome pair was tested
-    hits <- hits %>%
-      mutate(r    = pmin(2 * 4^-ksize * metag_size * scaled, 1),
-             pval = pbinom(intersect_hashes - 1, query_size, r, lower.tail = FALSE),
-             padj = if (pval_adjust == "none") pval else p.adjust(pval, method = pval_adjust, n = n_tests))
-
-    # sanity check: r is the chance one query hash matches by accident; it should be well below 1.
-    # expected chance matches = query_size * r; dropped hits should have ih near or below this.
-    cat("chance-match probability r, quantiles:\n")
-    print(signif(quantile(hits$r, c(0, 0.5, 0.9, 1)), 3))
-    cat("expected chance matches (query_size * r), quantiles:\n")
-    print(signif(quantile(hits$query_size * hits$r, c(0, 0.5, 0.9, 1)), 3))
-
-    n_before <- nrow(hits)
-    cat(sprintf("p-value filter (%s, <= %g, %s tests): ", pval_adjust, pval_max, format(n_tests, big.mark = ",")))
-    cat("smallest ih kept:", min(hits$intersect_hashes[hits$padj <= pval_max]),
-        "| largest ih dropped:", suppressWarnings(max(hits$intersect_hashes[hits$padj > pval_max])), "\n")
-    hits <- hits %>% filter(padj <= pval_max) %>% select(query_name, match_name, intersect_hashes)
-    cat(sprintf("  kept %s of %s hits\n", format(nrow(hits), big.mark = ","), format(n_before, big.mark = ",")))
-    rm(query_sizes, metag_sizes)
-  }
+# prevalence for one hits table: strict at every gate and recovery floor, recovered at every gate x floor
+prevalence_for <- function(hits, ksize, n_metag, hits_used) {
   genome_key <- tibble(query_name = unique(hits$query_name)) %>%
     mutate(species_name = word(str_trim(query_name), 2, 3),
            genus_name   = word(str_trim(query_name), 2))
   hits <- left_join(hits, genome_key, by = "query_name")
-  cat(format(nrow(hits), big.mark = ","), "hits,", nrow(genome_key), "genomes, n_metag =", n_metag, "\n")
+  cat(sprintf("[%s] %s hits, %d genomes, n_metag = %d\n", hits_used,
+              format(nrow(hits), big.mark = ","), nrow(genome_key), n_metag))
 
   # genomes that pass each gate: >= gate ih in >= gate_min_srr metagenomes
   eligible <- map(set_names(gate_cuts), \(g)
@@ -154,9 +108,8 @@ for (ksize in ksizes) {
       count(query_name) %>%
       filter(n >= gate_min_srr) %>%
       pull(query_name))
-  for (g in gate_cuts) cat(sprintf("gate %2d: %d genomes pass\n", g, length(eligible[[as.character(g)]])))
+  for (g in gate_cuts) cat(sprintf("  gate %2d: %d genomes pass\n", g, length(eligible[[as.character(g)]])))
 
-  # one prevalence table for a set of hits
   prev_of <- function(d, lev) {
     d %>%
       distinct(taxon = .data[[level_col[[lev]]]], match_name) %>%
@@ -171,7 +124,7 @@ for (ksize in ksizes) {
       filter(recov_ih < gate_ih)
   ) %>% crossing(level = levels)
 
-  prev_by_k[[as.character(ksize)]] <- specs %>%
+  specs %>%
     pmap(\(gate_ih, recov_ih, method, level) {
       d <- if (method == "strict only") {
         filter(hits, intersect_hashes >= gate_ih)
@@ -179,19 +132,88 @@ for (ksize in ksizes) {
         filter(hits, query_name %in% eligible[[as.character(gate_ih)]], intersect_hashes >= recov_ih)
       }
       prev_of(d, level) %>%
-        mutate(ksize = ksize, level = level, method = method, gate_ih = gate_ih, recov_ih = recov_ih)
+        mutate(ksize = ksize, hits_used = hits_used, level = level, method = method,
+               gate_ih = gate_ih, recov_ih = recov_ih)
     }) %>%
     list_rbind()
+}
 
-  rm(hits, genome_key, eligible)
+# keeps only hits with adjusted p <= pval_max
+pval_filter <- function(hits, ksize, n_metag) {
+  # manifests start with a "# SOURMASH-MANIFEST" line, hence skip = 1
+  query_sizes <- read_csv(query_manifest, skip = 1, show_col_types = FALSE) %>%
+    filter(ksize == !!ksize) %>% distinct(query_name = name, query_size = n_hashes)
+  metag_sizes <- read_csv(metag_manifest, skip = 1, show_col_types = FALSE) %>%
+    filter(ksize == !!ksize) %>% distinct(match_name = name, metag_size = n_hashes)
+
+  hits <- hits %>%
+    left_join(query_sizes, by = "query_name") %>%
+    left_join(metag_sizes, by = "match_name")
+  n_miss_q <- sum(is.na(hits$query_size))
+  n_miss_m <- sum(is.na(hits$metag_size))
+  if (n_miss_q + n_miss_m > 0) {
+    stop(sprintf(paste0("k%d: %d hits have no query size (%s has %d k%d rows), ",
+                        "%d hits have no metagenome size (%s has %d k%d rows). ",
+                        "Add k%d to the manifests or remove %d from pval_ksizes."),
+                 ksize, n_miss_q, query_manifest, nrow(query_sizes), ksize,
+                 n_miss_m, metag_manifest, nrow(metag_sizes), ksize, ksize, ksize))
+  }
+
+  # chance one query hash is in the metagenome by accident, then binomial upper tail
+  n_tests <- nrow(query_sizes) * n_metag   # every query x metagenome pair was tested
+  hits <- hits %>%
+    mutate(r    = pmin(2 * 4^-ksize * metag_size * scaled, 1),
+           pval = pbinom(intersect_hashes - 1, query_size, r, lower.tail = FALSE),
+           padj = if (pval_adjust == "none") pval else p.adjust(pval, method = pval_adjust, n = n_tests))
+
+  # sanity check: r should be well below 1; dropped hits should have ih near or below query_size * r
+  cat("chance-match probability r, quantiles:\n")
+  print(signif(quantile(hits$r, c(0, 0.5, 0.9, 1)), 3))
+  cat("expected chance matches (query_size * r), quantiles:\n")
+  print(signif(quantile(hits$query_size * hits$r, c(0, 0.5, 0.9, 1)), 3))
+
+  cat(sprintf("p-value filter (%s, <= %g, %s tests): ", pval_adjust, pval_max, format(n_tests, big.mark = ",")))
+  cat("smallest ih kept:", min(hits$intersect_hashes[hits$padj <= pval_max]),
+      "| largest ih dropped:", suppressWarnings(max(hits$intersect_hashes[hits$padj > pval_max])), "\n")
+  kept <- hits %>% filter(padj <= pval_max) %>% select(query_name, match_name, intersect_hashes)
+  cat(sprintf("  kept %s of %s hits\n", format(nrow(kept), big.mark = ","), format(nrow(hits), big.mark = ",")))
+  kept
+}
+
+prev_by_k <- list()
+
+for (ksize in ksizes) {
+  cat("\n==================== k", ksize, " ====================\n", sep = "")
+
+  hits_file <- file.path(in_dir, sprintf("manysearch_k%d_min_ih%d.rds", ksize, build_min_ih))
+  if (!file.exists(hits_file)) stop('"', hits_file, '" not found. Run core_calculations.Rmd first.')
+  n_metag <- length(list.files(in_dir, pattern = sprintf("^SRR.*_k%d\\.csv$", ksize)))
+
+  hits <- readRDS(hits_file)
+
+  # all hits, every ksize
+  prev_by_k[[paste(ksize, "all")]] <- prevalence_for(hits, ksize, n_metag, "all hits")
+
+  # p-value filtered, only ksizes in pval_ksizes
+  if (use_pval && ksize %in% pval_ksizes) {
+    hits_sig <- pval_filter(hits, ksize, n_metag)
+    prev_by_k[[paste(ksize, "pval")]] <- prevalence_for(hits_sig, ksize, n_metag, "p-value filtered")
+    rm(hits_sig)
+  } else {
+    cat(sprintf("p-value filter: not run for k%d (not in pval_ksizes, or use_pval is FALSE)\n", ksize))
+  }
+
+  rm(hits)
   invisible(gc())
 }
 
 recovery_prevalence <- bind_rows(prev_by_k) %>%
-  select(ksize, level, method, gate_ih, recov_ih, taxon, n_present, freq)
+  select(ksize, hits_used, level, method, gate_ih, recov_ih, taxon, n_present, freq)
 rm(prev_by_k)
 
-recovery_prevalence %>% count(ksize, level, method, gate_ih, recov_ih, name = "n_taxa") %>% print(n = Inf)
+recovery_prevalence %>%
+  count(hits_used, ksize, level, method, gate_ih, recov_ih, name = "n_taxa") %>%
+  print(n = Inf)
 ```
 
 ## 2. Core counts, strict vs recovered
@@ -199,14 +221,15 @@ recovery_prevalence %>% count(ksize, level, method, gate_ih, recov_ih, name = "n
 ```{r counts}
 recovery_counts <- recovery_prevalence %>%
   crossing(min_freq = min_freq_cuts) %>%
-  group_by(ksize, level, method, gate_ih, recov_ih, min_freq) %>%
+  group_by(ksize, hits_used, level, method, gate_ih, recov_ih, min_freq) %>%
   summarize(n_core = sum(freq >= min_freq), .groups = "drop")
 
-# check: recovery only adds hits, so recovered core should never be smaller than strict
+# check: is recovered core ever smaller than strict at the same gate?
 check <- recovery_counts %>%
   filter(method == "recovered") %>%
-  left_join(filter(recovery_counts, method == "strict only") %>% select(ksize, level, gate_ih, min_freq, n_strict = n_core),
-            by = c("ksize", "level", "gate_ih", "min_freq")) %>%
+  left_join(filter(recovery_counts, method == "strict only") %>%
+              select(ksize, hits_used, level, gate_ih, min_freq, n_strict = n_core),
+            by = c("ksize", "hits_used", "level", "gate_ih", "min_freq")) %>%
   filter(n_core < n_strict)
 if (nrow(check) > 0) {
   cat("Recovered core smaller than strict in", nrow(check), "rows (genomes below gate_min_srr lose strict hits):\n")
@@ -214,16 +237,16 @@ if (nrow(check) > 0) {
 }
 
 recovery_counts %>%
-  filter(level == "species", min_freq == focal_freq) %>%
+  filter(level == "species", min_freq == focal_freq, gate_ih %in% gate_cuts) %>%
   mutate(series = if_else(method == "strict only", "strict", paste0("recov ", recov_ih))) %>%
-  select(ksize, gate_ih, series, n_core) %>%
+  select(hits_used, ksize, gate_ih, series, n_core) %>%
   pivot_wider(names_from = series, values_from = n_core) %>%
   print(n = Inf)
 ```
 
 ## 3. Recovery gain at the focal settings
 
-One row per species per ksize, with three prevalences at the focal settings:
+One row per species per ksize per `hits_used`, with three prevalences at the focal settings:
 
 - `freq_gate`: strict at `focal_gate` (the strict lower bound)
 - `freq_recovered`: recovered at `focal_gate` / `focal_recov`
@@ -234,19 +257,19 @@ Recovery only counts hits `>= focal_recov`, and only from genomes that pass the 
 ```{r gain}
 gain <- recovery_prevalence %>%
   filter(level == "species",
-         (method == "strict only" & gate_ih == focal_gate)                         |
+         (method == "strict only" & gate_ih == focal_gate)                           |
          (method == "recovered"   & gate_ih == focal_gate & recov_ih == focal_recov) |
          (method == "strict only" & gate_ih == focal_recov)) %>%
-  mutate(which = case_when(method == "recovered"   ~ "freq_recovered",
-                           gate_ih == focal_gate   ~ "freq_gate",
-                           TRUE                    ~ "freq_floor")) %>%
-  select(ksize, taxon, which, freq) %>%
+  mutate(which = case_when(method == "recovered" ~ "freq_recovered",
+                           gate_ih == focal_gate ~ "freq_gate",
+                           TRUE                  ~ "freq_floor")) %>%
+  select(ksize, hits_used, taxon, which, freq) %>%
   pivot_wider(names_from = which, values_from = freq, values_fill = 0) %>%
   mutate(gain   = freq_recovered - freq_gate,
          status = case_when(freq_gate      >= focal_freq ~ "core either way",
                             freq_recovered >= focal_freq ~ "core only with recovery",
                             TRUE                         ~ "not core")) %>%
-  arrange(ksize, desc(gain))
+  arrange(hits_used, ksize, desc(gain))
 
 # check the bounds hold
 stopifnot(all(gain$freq_recovered <= gain$freq_floor + 1e-12))
@@ -256,11 +279,13 @@ if (nrow(below) > 0) {
   print(below)
 }
 
-gain %>% count(ksize, status) %>% print()
+gain %>% count(hits_used, ksize, status) %>% print()
 gain %>% filter(status == "core only with recovery") %>% print(n = Inf)
 ```
 
 ## 4. Write output files
+
+Both files have a `hits_used` column ("all hits" or "p-value filtered").
 
 ```{r write}
 outputs <- list("recovery_prevalence.csv" = recovery_prevalence,
@@ -274,59 +299,94 @@ for (f in names(outputs)) {
 
 ## Plot R1: Core species, strict vs recovered, one panel per gate
 
-- x = prevalence threshold, height = number of core species, strict and each recovery threshold dodged. One row per ksize, one column per gate.
+- x = prevalence threshold, height = number of core species, recov 3 / recov 10 / strict dodged. One row per ksize, one column per gate. y-axis capped at 100.
+- **R1**: all hits, no p-value filter, k21 and k31.
+- **R1p**: p-value filtered hits only, `pval_ksizes` only (k21).
+
+```{r plot-r1-function}
+r1_fill <- setNames(c(pal[seq_along(recov_cuts)], col_strict),
+                    c(paste0("recov ", sort(recov_cuts)), "strict"))
+
+plot_r1_fn <- function(which_hits, title, subtitle) {
+  d <- recovery_counts %>%
+    filter(level == "species", hits_used == which_hits,
+           gate_ih %in% gate_cuts) %>%   # strict-at-floor rows are for R2 only
+    mutate(series = if_else(method == "strict only", "strict", paste0("recov ", recov_ih)),
+           series = factor(series, levels = names(r1_fill)),
+           min_freq = factor(min_freq))
+
+  ggplot(d, aes(x = min_freq, y = n_core, fill = series)) +
+    geom_col(position = position_dodge(width = 0.85, preserve = "single"), width = 0.8) +
+    scale_fill_manual(values = r1_fill, name = NULL) +
+    scale_x_discrete(labels = \(x) pct(as.numeric(x))) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
+    coord_cartesian(ylim = c(0, 100)) +
+    facet_grid(ksize ~ gate_ih, labeller = labeller(ksize = \(x) paste0("k", x), gate_ih = label_both)) +
+    labs(x = "Minimum prevalence (% of metagenomes)", y = "Core species",
+         title = title, subtitle = subtitle) +
+    theme_minimal(base_size = 12) +
+    theme(legend.position = "top",
+          strip.text = element_text(face = "bold", color = col_strip),
+          panel.grid.major.x = element_blank(),
+          axis.text.x = element_text(angle = 45, hjust = 1))
+}
+
+pval_note <- sprintf("%s-adjusted p <= %g", pval_adjust, pval_max)
+```
+
+### R1: all hits (no p-value filter)
 
 ```{r plot-r1, fig.width = 12, fig.height = 5}
-r1_data <- recovery_counts %>%
-  filter(level == "species", gate_ih %in% gate_cuts) %>%   # strict-at-floor rows are for R2 only
-  mutate(series = if_else(method == "strict only", "strict", paste0("recov ", recov_ih)),
-         series = factor(series, levels = c(paste0("recov ", sort(recov_cuts)), "strict")),
-         min_freq = factor(min_freq))
-
-r1_fill <- setNames(c(pal[seq_along(recov_cuts)], col_strict), levels(r1_data$series))
-
-plot_r1 <- ggplot(r1_data, aes(x = min_freq, y = n_core, fill = series)) +
-  geom_col(position = position_dodge(width = 0.85, preserve = "single"), width = 0.8) +
-  scale_fill_manual(values = r1_fill, name = NULL) +
-  scale_x_discrete(labels = \(x) pct(as.numeric(x))) +
-  scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
-  coord_cartesian(ylim = c(0, 100)) +
-  facet_grid(ksize ~ gate_ih, labeller = labeller(ksize = \(x) paste0("k", x), gate_ih = label_both)) +
-  labs(x = "Minimum prevalence (% of metagenomes)", y = "Core species",
-       title = "R1: Core Species, Strict vs Recovered",
-       subtitle = sprintf("gate passed in >= %d metagenomes", gate_min_srr)) +
-  theme_minimal(base_size = 12) +
-  theme(legend.position = "top",
-        strip.text = element_text(face = "bold", color = col_strip),
-        panel.grid.major.x = element_blank(),
-        axis.text.x = element_text(angle = 45, hjust = 1))
+plot_r1 <- plot_r1_fn("all hits",
+  "R1: Core Species, Strict vs Recovered (all hits)",
+  sprintf("No p-value filter | gate passed in >= %d metagenomes", gate_min_srr))
 
 plot_r1
-ggsave(file.path(plot_dir, "R1_core_species_strict_vs_recovered.png"), plot_r1, width = 12, height = 5, dpi = 300)
+ggsave(file.path(plot_dir, "R1_core_species_strict_vs_recovered_allhits.png"),
+       plot_r1, width = 12, height = 5, dpi = 300)
+```
+
+### R1p: p-value filtered
+
+```{r plot-r1p, fig.width = 12, fig.height = 3.5}
+if (use_pval && length(pval_ksizes) > 0) {
+  plot_r1p <- plot_r1_fn("p-value filtered",
+    sprintf("R1p: Core Species, Strict vs Recovered (p-value filtered, k%s only)",
+            paste(pval_ksizes, collapse = ", k")),
+    sprintf("Only hits with %s | gate passed in >= %d metagenomes", pval_note, gate_min_srr))
+
+  print(plot_r1p)
+  ggsave(file.path(plot_dir, "R1p_core_species_strict_vs_recovered_pval.png"),
+         plot_r1p, width = 12, height = 3.5, dpi = 300)
+}
 ```
 
 ## Plot R2: Species gained by recovery
 
-```{r plot-r2, fig.width = 9, fig.height = 12}
+```{r plot-r2-function}
 # ---------------------------------------------------------------------------------------
-# WHAT THIS PLOT SHOWS
+# WHAT R2 SHOWS
 #
 # Which species are core (prevalence >= focal_freq) with recovery, compared with the two
 # strict versions it sits between, at focal_gate / focal_recov:
 #
-#   dot        = strict at the gate     (hits >= focal_gate only)            lower bound
+#   dot        = strict at the gate     (hits >= focal_gate only)             lower bound
 #   arrow head = recovered              (gate passed, then hits >= focal_recov)
 #   open ring  = strict at the floor    (hits >= focal_recov, no gate at all) upper bound
 #
 # WHICH SPECIES ARE SHOWN
 #
 # Every species that is core under strict at the recovery floor (freq_floor >= focal_freq).
-# If use_pval is TRUE, every prevalence here (gate, recovered, floor) only counts hits that
-# pass the p-value filter, so a species only makes the cut if its weak hits are more than
-# random k-mer collisions.
 # That is every species recovery could possibly make core: recovery uses a subset of the
 # floor's hits, so it can never be more prevalent than the floor. It includes every species
 # that is core at the gate. No top-N cap; nothing in that set is dropped.
+#
+# WHICH HITS
+#
+#   R2  (and R2 k31): "all hits"          no p-value filter, k21 and k31
+#   R2p:              "p-value filtered"  only hits with adjusted p <= pval_max, pval_ksizes only
+# The two are never mixed in one plot. The species lists differ: the p-value filter can only
+# lower prevalence, so R2p has the same or fewer species than R2's k21 panel.
 #
 # COLORS
 #
@@ -335,67 +395,106 @@ ggsave(file.path(plot_dir, "R1_core_species_strict_vs_recovered.png"), plot_r1, 
 #   grey    = not core even with recovery (only the floor reaches the line)
 #
 # ORDER: by recovered prevalence in k21, ties broken by k31, highest at the top.
-# One row per species across both panels, so a species core at the floor in only one
-# ksize has a row in the other panel too.
+# One row per species across panels, so a species core at the floor in only one ksize has
+# a row in the other panel too.
 # ---------------------------------------------------------------------------------------
 
-r2_data <- gain %>%
-  filter(freq_floor >= focal_freq) %>%
-  mutate(taxon = str_remove(taxon, "^s__"))
-
-r2_order <- r2_data %>%
-  select(ksize, taxon, freq_recovered) %>%
-  pivot_wider(names_from = ksize, values_from = freq_recovered,
-              names_prefix = "k", values_fill = 0) %>%
-  arrange(k21, k31) %>%
-  pull(taxon)
-
-r2_data <- mutate(r2_data, taxon = factor(taxon, levels = r2_order))
-
-r2_data %>% count(ksize, status) %>% print()
+# R2 figure size
+r2_width  <- 10   # inches
+r2_height <- 50
+r2_ytext  <- 5    # y-axis (species name) font size, pt
+r2_yangle <- 20   # y-axis text angle, degrees
 
 r2_colors <- c("core either way"         = pal[1],   # mustard #ffce1b
                "core only with recovery" = pal[2],   # rust #b56036
                "not core"                = "grey60")
 
-# draws R2 for whatever rows it is given (both ksizes, or one)
-plot_r2_fn <- function(d, title) {
-  ggplot(d, aes(y = taxon)) +
-    geom_vline(xintercept = focal_freq, linetype = "dashed", color = "grey50") +
-    geom_point(aes(x = freq_floor), shape = 1, size = 1.8, color = "grey40") +   # upper bound
-    geom_segment(aes(x = freq_gate, xend = freq_recovered, yend = taxon, color = status),
-                 arrow = arrow(length = unit(0.15, "cm")), linewidth = 0.6) +
-    geom_point(aes(x = freq_gate, color = status), size = 1.8) +                  # lower bound
-    scale_color_manual(values = r2_colors, name = NULL) +
-    scale_x_continuous(labels = scales::percent) +
-    labs(x = "Prevalence (% of metagenomes)", y = NULL, title = title,
-         subtitle = sprintf("dot = strict at gate %d | arrow = recovered to %d | ring = strict at %d | line = %s%s",
-                            focal_gate, focal_recov, focal_recov, pct(focal_freq),
-                            if (use_pval) sprintf("\nk%s: hits with %s-adjusted p <= %g only; other ksizes unfiltered",
-                                                  paste(pval_ksizes, collapse = ", k"), pval_adjust, pval_max) else "")) +
-    theme_minimal(base_size = 11) +
-    theme(legend.position = "top",
-          strip.text = element_text(face = "bold", color = col_strip))
+# species selected and ordered for one hits_used
+r2_rows <- function(which_hits) {
+  d <- gain %>%
+    filter(hits_used == which_hits, freq_floor >= focal_freq) %>%
+    mutate(taxon = str_remove(taxon, "^s__"))
+  ord <- d %>%
+    select(ksize, taxon, freq_recovered) %>%
+    pivot_wider(names_from = ksize, values_from = freq_recovered,
+                names_prefix = "k", values_fill = 0) %>%
+    arrange(across(any_of(c("k21", "k31")))) %>%
+    pull(taxon)
+  mutate(d, taxon = factor(taxon, levels = ord))
 }
 
-plot_r2 <- plot_r2_fn(r2_data, "R2: Species Gained by Recovery") +
-  facet_wrap(~ ksize, labeller = \(x) lapply(x, \(k) paste0("k", k)))
-
-plot_r2
-ggsave(file.path(plot_dir, "R2_species_recovery_gain.png"), plot_r2, width = 9, height = 12, dpi = 300)
+plot_r2_fn <- function(d, title, hits_note) {
+  ggplot(d, aes(y = taxon)) +
+    geom_vline(xintercept = focal_freq, linetype = "dashed", color = "grey50") +
+    geom_point(aes(x = freq_floor), shape = 1, size = 1.5, color = "grey40") +   # upper bound
+    geom_segment(aes(x = freq_gate, xend = freq_recovered, yend = taxon, color = status),
+                 arrow = arrow(length = unit(0.12, "cm")), linewidth = 0.5) +
+    geom_point(aes(x = freq_gate, color = status), size = 1.5) +                  # lower bound
+    scale_color_manual(values = r2_colors, name = NULL) +
+    scale_x_continuous(labels = scales::percent, position = "top",
+                       sec.axis = dup_axis()) +   # x-axis top and bottom (tall plot)
+    facet_wrap(~ ksize, nrow = 1, labeller = \(x) lapply(x, \(k) paste0("k", k))) +
+    labs(x = "Prevalence (% of metagenomes)", y = NULL, title = title,
+         subtitle = paste0(
+           sprintf("dot = strict at gate %d  |  arrow head = recovered (gate %d, floor %d)  |  ring = strict at %d\n",
+                   focal_gate, focal_gate, focal_recov, focal_recov),
+           sprintf("dashed line = %s core threshold  |  species: core under strict at %d\n",
+                   pct(focal_freq), focal_recov),
+           hits_note)) +
+    theme_minimal(base_size = 11) +
+    theme(legend.position = "top",
+          strip.text  = element_text(face = "bold", color = col_strip),
+          axis.text.y = element_text(size = r2_ytext, angle = r2_yangle, hjust = 1))
+}
 ```
 
-## Plot R2 (k31): Species gained by recovery, k31 only
+### R2: all hits (no p-value filter), k21 and k31
 
-- Same as R2, k31 panel only, same species selection and order (k21 then k31).
+```{r plot-r2, fig.width = 10, fig.height = 50}
+r2_data <- r2_rows("all hits")
+r2_data %>% count(ksize, status) %>% print()
 
-```{r plot-r2-k31, fig.width = 9, fig.height = 12}
+plot_r2 <- plot_r2_fn(r2_data,
+  "R2: Species Gained by Recovery (all hits)",
+  "No p-value filter: all hits in the slim table (k21 and k31)")
+
+plot_r2
+ggsave(file.path(plot_dir, "R2_species_recovery_gain_allhits.png"), plot_r2,
+       width = r2_width, height = r2_height, dpi = 300, limitsize = FALSE)
+```
+
+### R2p: p-value filtered
+
+```{r plot-r2p, fig.width = 10, fig.height = 50}
+if (use_pval && length(pval_ksizes) > 0) {
+  r2p_data <- r2_rows("p-value filtered")
+  r2p_data %>% count(ksize, status) %>% print()
+
+  plot_r2p <- plot_r2_fn(r2p_data,
+    sprintf("R2p: Species Gained by Recovery (p-value filtered, k%s only)",
+            paste(pval_ksizes, collapse = ", k")),
+    sprintf("P-value filtered: only hits with %s (k%s)",
+            pval_note, paste(pval_ksizes, collapse = ", k")))
+
+  print(plot_r2p)
+  ggsave(file.path(plot_dir, "R2p_species_recovery_gain_pval.png"), plot_r2p,
+         width = r2_width, height = r2_height, dpi = 300, limitsize = FALSE)
+}
+```
+
+### R2 (k31): all hits, k31 only
+
+- Same as R2, k31 panel only, same species and order.
+
+```{r plot-r2-k31, fig.width = 10, fig.height = 50}
 r2_k31 <- filter(r2_data, ksize == 31)
 if (nrow(r2_k31) == 0) stop("No k31 rows in gain. Is 31 in ksizes?")
 
-plot_r2_k31 <- plot_r2_fn(r2_k31, "R2 (k31): Species Gained by Recovery")
+plot_r2_k31 <- plot_r2_fn(r2_k31,
+  "R2 (k31): Species Gained by Recovery (all hits)",
+  "No p-value filter: all hits in the slim table (k31)")
 
 plot_r2_k31
-ggsave(file.path(plot_dir, "R2_k31_species_recovery_gain.png"), plot_r2_k31,
-       width = 9, height = 12, dpi = 300)
+ggsave(file.path(plot_dir, "R2_k31_species_recovery_gain_allhits.png"), plot_r2_k31,
+       width = r2_width, height = r2_height, dpi = 300, limitsize = FALSE)
 ```
