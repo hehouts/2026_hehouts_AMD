@@ -2,7 +2,7 @@
 # replaces acquire_metadata_w_branchwater_AMD.ipynb
 
 # Read the accession file: strip newlines/whitespace, skip blank lines -> list of accessions
-SAMPLE_LST = [x.strip() for x in open("/group/ctbrowngrp6/2026_hehouts_AMD/sra_accessions_AMD.txt") if x.strip()][:3]
+SAMPLE_LST = [x.strip() for x in open("/group/ctbrowngrp6/2026_hehouts_AMD/sra_accessions_AMD.txt") if x.strip()]
 
 # Folder of precomputed wort signatures, one <accession>.sig per SRA metagenome
 SRA_SIGS_DIR = "/group/ctbrowngrp5/wort/wort-sra/sigs"
@@ -12,15 +12,15 @@ GTDB_SIGS = {
     31: "/home/ctbrown/scratch3/2026-gtdb-dl/gtdb-cds-rs226.k31.species.singleton.sig.zip",
 }
 
-#KSIZE = [21, 31]
-KSIZE = 31
+KSIZE = [21, 31]
+#KSIZE = 31
 
 # --------- SLURM settings -----------
 SLURM_ACCOUNT   = "ctbrowngrp"
-SLURM_PARTITION = "bmh"            # or high2
+SLURM_PARTITION = "high"            # or bmh
 MANYSEARCH_THREADS = 4
 MANYSEARCH_MEM     = "32GB"
-MANYSEARCH_RUNTIME = 120            # minutes
+MANYSEARCH_RUNTIME = 119            # minutes
 # ------------------------------------
 
 

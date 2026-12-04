@@ -3,8 +3,8 @@
 #SBATCH --output=logs/manysearch_%j.out
 #SBATCH --error=logs/manysearch_%j.err
 #SBATCH --account=ctbrowngrp
-#SBATCH --partition=bmh
-#SBATCH --time=00-14:00:00
+#SBATCH --partition=high
+#SBATCH --time=00-48:00:00
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=4G
 #SBATCH --nodes=1

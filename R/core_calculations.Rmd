@@ -1,48 +1,33 @@
 ---
 title: "AMD core microbes, calculations"
 date: "2026-12-04"
-output: html_document
+output: 
+  html_document: 
+    keep_md: true
 ---
 
 # Core microbes: calculations
 
-All slow steps live here. Results are written to files, and `core_plots.Rmd` reads only those files.
+files here are savedto disk and read by `core_plots.Rmd` 
+
 
 requires:
   `../manysearch/SRR*_k21.csv` (raw manysearch output, one file per metagenome; `_k31` files are ignored for now)
+  
 generates:
-  `../manysearch/manysearch_k21_min_ih3_min_metag3.rds` (slim hits table, R binary format, rebuilt only when stale)
+  `../manysearch/manysearch_k21_min_ih3_min_metag3.rds` 
+    (slim hits table, R binary format, rebuilt only when stale)
   `./core_prevalence/prevalence_table.csv`
   `./core_prevalence/core_counts.csv`
   `./core_prevalence/core_species_min_ih20_min_freq90.csv`
   `./core_prevalence/calc_params.csv`
 
-## Glossary
 
-Terms here follow `dib-lab/2026-pancoding-core` (`scripts/summarize-manysearch-by-query.py`, `notebooks/explore-manysearch.ipynb`) where possible. Where we differ, the difference is noted.
-
-| Term | Meaning here | pancoding-core equivalent / difference |
-|---|---|---|
-| `query_name` | A reference genome (GTDB). Full name includes the taxonomy, e.g. `GCA_xxx s__Genus species ...` | Same column. |
-| `match_name` | A metagenome (one SRR accession). | Same column. Called "metagenome" in the script, "accession" in the notebook. |
-| `ksize` | k-mer size of the sketches compared by manysearch (21 or 31). Raw outputs are named `SRR..._k<ksize>.csv`. Only k21 is used for now. | sourmash `-k`. |
-| `intersect_hashes` (ih) | Number of hashes shared by a genome and a metagenome. | Same column. |
-| `min_ih` | Minimum `intersect_hashes` for a hit to count. Replaces "gate" / `gate_ih` from the older Rmds. | `--min-intersect` (script), `INTERSECT_THRESHOLD` (notebook). |
-| `min_metag` | A genome is kept only if it has ≥ `build_min_ih` ih in at least this many metagenomes. Size-reduction filter applied at build time. | Not used in pancoding-core. |
-| `species_name` | Words 2–3 of `query_name` (e.g. `s__Prevotella sp900548195`). Replaces `species` from the older Rmds. | Same name and same parsing as the notebook. |
-| `genus_name` | Word 2 of `query_name` (e.g. `s__Prevotella`). Replaces `genus` from the older Rmds. | Not used in pancoding-core. |
-| `level` | Whether `taxon` is a `species_name` or a `genus_name`. | Not used (species only). |
-| `taxon` | The species_name or genus_name a row describes. | `species_name`. |
-| `n_metag` | Denominator: number of metagenomes = number of `SRR*_k<ksize>.csv` files, **including metagenomes with no hits**. Replaces `n_srr`. | Same name, but pancoding-core counts only metagenomes *with* hits (distinct `match_name` after filtering). Ours is the more conservative denominator. |
-| `n_present` | Number of distinct metagenomes a taxon is found in (at a given `min_ih`). | No name; pancoding-core counts rows (`pl.len()`), not distinct metagenomes. Distinct is required here because several genomes can share one species. |
-| `freq` | Prevalence of a taxon: `n_present / n_metag`, from 0 to 1. Called "prevalence" in prose and plot titles. | `freq` (script, 0–1); `p_gtdb` / `p_mags` (notebook, 0–100). |
-| `min_freq` | Prevalence cutoff. A taxon with `freq >= min_freq` is **core**. | `--min-frequency` (script), `FREQ_THRESHOLD` (notebook). |
-| core | Taxa with `freq >= min_freq` at a given `min_ih`. | Used only in the notebook title; not formally defined there. |
-| `method` | How hits were chosen. Currently always `"strict only"`: every hit must meet `min_ih`. Kept so that `"recovered"` can come back later (when `min_ih` may be called `ih_gate`). | Not used. pancoding-core's method is our "strict only". |
 
 ## Why `min_metag`?
 
-The raw SRR CSVs total about 4 GB. Most rows are weak hits (1–2 ih) or genomes that only show up in one or two metagenomes. The build step keeps a row only if:
+The raw SRR CSV (manysearch_all_hits.csv) is about 4 GB. 
+Most rows are weak hits (1–2 ih) or genomes that only show up in one or two metagenomes. The build step keeps a row only if:
 
 1. it has `intersect_hashes >= build_min_ih` (3), **and**
 2. its genome has ≥ 3 ih in at least `min_metag` (3) metagenomes.
@@ -269,6 +254,33 @@ for (f in names(outputs)) {
 }
 ```
 
+
+
+
+## Glossary
+
+Terms here follow `dib-lab/2026-pancoding-core` (`scripts/summarize-manysearch-by-query.py`, `notebooks/explore-manysearch.ipynb`) where possible. Where we differ, the difference is noted.
+
+| Term | Meaning here | pancoding-core equivalent / difference |
+|---|---|---|
+| `query_name` | A reference genome (GTDB). Full name includes the taxonomy, e.g. `GCA_xxx s__Genus species ...` | Same column. |
+| `match_name` | A metagenome (one SRR accession). | Same column. Called "metagenome" in the script, "accession" in the notebook. |
+| `ksize` | k-mer size of the sketches compared by manysearch (21 or 31). Raw outputs are named `SRR..._k<ksize>.csv`. Only k21 is used for now. | sourmash `-k`. |
+| `intersect_hashes` (ih) | Number of hashes shared by a genome and a metagenome. | Same column. |
+| `min_ih` | Minimum `intersect_hashes` for a hit to count. Replaces "gate" / `gate_ih` from the older Rmds. | `--min-intersect` (script), `INTERSECT_THRESHOLD` (notebook). |
+| `min_metag` | A genome is kept only if it has ≥ `build_min_ih` ih in at least this many metagenomes. Size-reduction filter applied at build time. | Not used in pancoding-core. |
+| `species_name` | Words 2–3 of `query_name` (e.g. `s__Prevotella sp900548195`). Replaces `species` from the older Rmds. | Same name and same parsing as the notebook. |
+| `genus_name` | Word 2 of `query_name` (e.g. `s__Prevotella`). Replaces `genus` from the older Rmds. | Not used in pancoding-core. |
+| `level` | Whether `taxon` is a `species_name` or a `genus_name`. | Not used (species only). |
+| `taxon` | The species_name or genus_name a row describes. | `species_name`. |
+| `n_metag` | Denominator: number of metagenomes = number of `SRR*_k<ksize>.csv` files, **including metagenomes with no hits**. Replaces `n_srr`. | Same name, but pancoding-core counts only metagenomes *with* hits (distinct `match_name` after filtering). Ours is the more conservative denominator. |
+| `n_present` | Number of distinct metagenomes a taxon is found in (at a given `min_ih`). | No name; pancoding-core counts rows (`pl.len()`), not distinct metagenomes. Distinct is required here because several genomes can share one species. |
+| `freq` | Prevalence of a taxon: `n_present / n_metag`, from 0 to 1. Called "prevalence" in prose and plot titles. | `freq` (script, 0–1); `p_gtdb` / `p_mags` (notebook, 0–100). |
+| `min_freq` | Prevalence cutoff. A taxon with `freq >= min_freq` is **core**. | `--min-frequency` (script), `FREQ_THRESHOLD` (notebook). |
+| core | Taxa with `freq >= min_freq` at a given `min_ih`. | Used only in the notebook title; not formally defined there. |
+| `method` | How hits were chosen. Currently always `"strict only"`: every hit must meet `min_ih`. Kept so that `"recovered"` can come back later (when `min_ih` may be called `ih_gate`). | Not used. pancoding-core's method is our "strict only". |
+
+
 ## Cleanup
 
 Everything the plots need is on disk.
@@ -277,3 +289,10 @@ Everything the plots need is on disk.
 rm(list = ls())
 invisible(gc())
 ```
+
+
+
+
+
+
+

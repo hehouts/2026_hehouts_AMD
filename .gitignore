@@ -5,6 +5,7 @@
 *.csv
 *.fastq*
 *.fa*
+SRR*.csv
 logs/
 slurm-*.out
 __pycache__/
