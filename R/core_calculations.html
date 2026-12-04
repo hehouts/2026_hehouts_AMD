@@ -357,17 +357,403 @@ display: none;
 
 <div id="core-microbes-calculations" class="section level1">
 <h1>Core microbes: calculations</h1>
-<p>All slow steps live here. Results are written to files, and
-<code>core_plots.Rmd</code> reads only those files.</p>
-<p>requires: <code>../manysearch/SRR*_k21.csv</code> (raw manysearch
-output, one file per metagenome; <code>_k31</code> files are ignored for
-now) generates:
-<code>../manysearch/manysearch_k21_min_ih3_min_metag3.rds</code> (slim
-hits table, R binary format, rebuilt only when stale)
+<p>files here are savedto disk and read by
+<code>core_plots.Rmd</code></p>
+<p>requires: <code>../manysearch/SRR*_k21.csv</code> and
+<code>../manysearch/SRR*_k31.csv</code> (raw manysearch output, one file
+per metagenome per ksize)</p>
+<p>generates: <code>../manysearch/manysearch_k21_min_ih3.rds</code>,
+<code>../manysearch/manysearch_k31_min_ih3.rds</code> (slim hits table
+per ksize, R binary format, rebuilt only when stale)
 <code>./core_prevalence/prevalence_table.csv</code>
 <code>./core_prevalence/core_counts.csv</code>
 <code>./core_prevalence/core_species_min_ih20_min_freq90.csv</code>
 <code>./core_prevalence/calc_params.csv</code></p>
+<div id="k21-and-k31-are-separate-analyses" class="section level2">
+<h2>k21 and k31 are separate analyses</h2>
+<p>Each ksize in <code>ksizes</code> is run on its own, start to finish:
+its own SRR files, its own slim hits table, its own <code>n_metag</code>
+(denominator). Nothing from one ksize is used in the other. The results
+are only stacked at the end, with a <code>ksize</code> column, so every
+output CSV has rows for both.</p>
+</div>
+<div id="build-filter" class="section level2">
+<h2>Build filter</h2>
+<p>The raw SRR CSVs total about 4 GB, mostly weak hits (1–2 ih). The
+build step keeps only rows with
+<code>intersect_hashes &gt;= build_min_ih</code> (3). No genome is
+dropped for being in few metagenomes, so a genome abundant in just one
+or two samples is kept.</p>
+<pre class="r"><code>knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)</code></pre>
+</div>
+<div id="parameters" class="section level2">
+<h2>Parameters</h2>
+<pre class="r"><code>ksizes &lt;- c(21) 
+#ksizes &lt;- c(21, 31)   # k-mer sizes to analyze; each is a separate analysis (SRR..._k21.csv, SRR..._k31.csv)
+
+# build (slim hits table)
+build_min_ih &lt;- 3    # smallest min_ih any analysis will use; rows below this are dropped at build
+
+# analysis (same cutoffs for every ksize)
+min_ih_cuts   &lt;- c(3, 10, 20, 50, 75)                # every min_ih the plots can use
+min_freq_cuts &lt;- c(0.80, 0.85, 0.90, 0.95, 0.999)    # every prevalence cutoff the plots can use
+levels        &lt;- c(&quot;species&quot;, &quot;genus&quot;)
+
+# core species list written to file
+list_min_ih   &lt;- 20
+list_min_freq &lt;- 0.90
+
+stopifnot(all(min_ih_cuts &gt;= build_min_ih),
+          list_min_ih %in% min_ih_cuts, list_min_freq %in% min_freq_cuts)
+
+in_dir  &lt;- &quot;../manysearch&quot;
+out_dir &lt;- &quot;./core_prevalence&quot;
+
+level_col &lt;- c(species = &quot;species_name&quot;, genus = &quot;genus_name&quot;)   # level -&gt; column holding that taxon
+
+# check every ksize has SRR files before starting the slow part
+for (ksize in ksizes) {
+  n_files &lt;- length(list.files(in_dir, pattern = sprintf(&quot;^SRR.*_k%d\\.csv$&quot;, ksize)))
+  cat(n_files, sprintf(&quot;SRR*_k%d csvs in&quot;, ksize), in_dir, &quot;\n&quot;)
+  if (n_files == 0) stop(sprintf(&quot;No SRR*_k%d.csv files. Remove %d from ksizes or add the files.&quot;, ksize, ksize))
+}</code></pre>
+<pre><code>## 103 SRR*_k21 csvs in ../manysearch</code></pre>
+<pre class="r"><code>cat(&quot;Build:     min_ih &gt;=&quot;, build_min_ih, &quot;\n&quot;)</code></pre>
+<pre><code>## Build:     min_ih &gt;= 3</code></pre>
+<pre class="r"><code>cat(&quot;min_ih:   &quot;, paste(min_ih_cuts, collapse = &quot;, &quot;), &quot;\n&quot;)</code></pre>
+<pre><code>## min_ih:    3, 10, 20, 50, 75</code></pre>
+<pre class="r"><code>cat(&quot;min_freq: &quot;, paste(min_freq_cuts, collapse = &quot;, &quot;), &quot;\n&quot;)</code></pre>
+<pre><code>## min_freq:  0.8, 0.85, 0.9, 0.95, 0.999</code></pre>
+<pre class="r"><code>cat(&quot;Levels:   &quot;, paste(levels, collapse = &quot;, &quot;), &quot;\n&quot;)</code></pre>
+<pre><code>## Levels:    species, genus</code></pre>
+</div>
+<div id="run-each-ksize-separately-build-taxa-prevalence-diagnostics" class="section level2">
+<h2>1. Run each ksize separately: build, taxa, prevalence,
+diagnostics</h2>
+<p>One pass of the loop per ksize. Inside it, everything (files, hits,
+<code>n_metag</code>) belongs to that ksize only. At the end of each
+pass, only two small things are kept: that ksize’s prevalence table and
+a one-row parameter record. The big <code>hits</code> table is deleted
+before the next ksize starts.</p>
+<p>Steps inside each pass:</p>
+<ul>
+<li><strong>1a. Build or load the slim hits table.</strong> Rebuilt if
+the <code>.rds</code> file is missing, or if any
+<code>SRR*_k&lt;ksize&gt;.csv</code> is newer than it. Changing
+<code>build_min_ih</code> changes the file name, which also triggers a
+rebuild. Deleting an SRR does not trigger one, so
+<code>touch ../manysearch/SRR*_k&lt;ksize&gt;.csv</code> afterward. Each
+SRR CSV is read once, only 3 columns, and filtered right away.</li>
+<li><strong>1b. Add <code>species_name</code> and
+<code>genus_name</code>.</strong> Names are parsed once per genome, then
+joined, instead of once per row.</li>
+<li><strong>1c. Prevalence.</strong> For each <code>min_ih</code> and
+level: keep hits with <code>intersect_hashes &gt;= min_ih</code>, count
+distinct metagenomes per taxon (<code>n_present</code>), and compute
+<code>freq = n_present / n_metag</code>, using this ksize’s
+<code>n_metag</code>.</li>
+<li><strong>1d. Diagnostics</strong> for this ksize.</li>
+</ul>
+<pre class="r"><code>prevalence_by_k &lt;- list()   # one prevalence table per ksize, stacked after the loop
+params_by_k     &lt;- list()   # one row of run details per ksize
+
+for (ksize in ksizes) {
+  cat(&quot;\n==================== k&quot;, ksize, &quot; ====================\n&quot;, sep = &quot;&quot;)
+
+  # files for THIS ksize only
+  hits_file &lt;- file.path(in_dir, sprintf(&quot;manysearch_k%d_min_ih%d.rds&quot;, ksize, build_min_ih))
+  srr_files &lt;- list.files(in_dir, pattern = sprintf(&quot;^SRR.*_k%d\\.csv$&quot;, ksize), full.names = TRUE)
+  n_metag   &lt;- length(srr_files)   # denominator for this ksize: every metagenome, even ones with no hits
+
+  # ======================= 1a. Build or load the slim hits table =======================
+  # ---- Decide whether to rebuild ----------------------------------------------
+  # Rebuild the slim hits table if EITHER:
+  #   (a) it doesn&#39;t exist yet, OR
+  #   (b) any raw SRR csv was modified after the slim file was last saved
+  #       (e.g. you re-ran manysearch or added a new metagenome).
+  # file.mtime() = &quot;last modified&quot; time of a file.
+  # any(...) is TRUE if at least one SRR file is newer than hits_file.
+  # || only evaluates the right side if the left is FALSE, so file.mtime(hits_file)
+  # is never called on a file that doesn&#39;t exist.
+  need_build &lt;- !file.exists(hits_file) || any(file.mtime(srr_files) &gt; file.mtime(hits_file))
+
+  if (need_build) {
+    # ---- Slow path: read every raw SRR csv ------------------------------------
+    t0 &lt;- Sys.time()                     # start a timer to report build time at the end
+
+    # Empty list with one slot per metagenome. Each slot will hold that
+    # metagenome&#39;s filtered hits. Filling a pre-sized list is faster than
+    # growing a data frame row by row.
+    pieces &lt;- vector(&quot;list&quot;, n_metag)
+
+    # seq_along(srr_files) = 1, 2, ..., n_metag (one loop per SRR file)
+    for (i in seq_along(srr_files)) {
+      pieces[[i]] &lt;- read_csv(srr_files[i],
+                              # read only the 3 columns we need; skipping the rest
+                              # saves a lot of memory and time on big files
+                              col_select = c(query_name, match_name, intersect_hashes),
+                              # declare column types up front (&quot;c&quot; = character,
+                              # &quot;d&quot; = number) so readr doesn&#39;t have to guess
+                              col_types  = cols(query_name = &quot;c&quot;, match_name = &quot;c&quot;,
+                                                intersect_hashes = &quot;d&quot;),
+                              show_col_types = FALSE) %&gt;%   # silence readr&#39;s column message
+        # drop weak hits right away (ih &lt; 3), so they never pile up in memory
+        filter(intersect_hashes &gt;= build_min_ih)
+    }
+    # At this point: pieces[[1]] = filtered hits from SRR file 1, pieces[[2]] = file 2, ...
+    # Columns in each piece:
+    #   query_name       = reference genome (GTDB name, includes taxonomy)
+    #   match_name       = metagenome (SRR accession)
+    #   intersect_hashes = shared hashes between that genome and that metagenome
+
+    # Stack all pieces into one long table (one row per genome x metagenome hit)
+    hits &lt;- bind_rows(pieces)
+    rm(pieces)                           # free the memory used by the separate pieces
+
+    # ---- Save the slim table ---------------------------------------------------
+    # Write to a temporary name first, then rename it. If R crashes mid-write,
+    # only the .tmp file is left half-written; hits_file is never a broken file
+    # that would look &quot;up to date&quot; on the next run.
+    tmp &lt;- paste0(hits_file, &quot;.tmp&quot;)
+    saveRDS(hits, tmp, compress = FALSE)   # uncompressed: bigger on disk, much faster to load
+    file.rename(tmp, hits_file)            # the rename is near-instant, so it&#39;s all-or-nothing
+
+    # ---- Report what was built -------------------------------------------------
+    # Number of distinct reference genomes with at least one hit &gt;= build_min_ih
+    cat(sprintf(&quot;%d genomes with &gt;= %d ih in any metagenome\n&quot;,
+                n_distinct(hits$query_name), build_min_ih))
+    # Row count (with commas), full path of the saved file, and minutes elapsed
+    cat(format(nrow(hits), big.mark = &quot;,&quot;), &quot;rows written to&quot;, normalizePath(hits_file),
+        &quot;in&quot;, round(as.numeric(difftime(Sys.time(), t0, units = &quot;mins&quot;)), 1), &quot;min\n&quot;)
+
+  } else {
+    # ---- Fast path: slim table is up to date, just load it --------------------
+    hits &lt;- readRDS(hits_file)
+    # Report the file path, when it was last built, and how many rows it has
+    cat(sprintf(&#39;&quot;%s&quot; up to date (last built %s), loaded %s rows\n&#39;,
+                normalizePath(hits_file), format(file.mtime(hits_file), &quot;%Y-%m-%d %H:%M&quot;),
+                format(nrow(hits), big.mark = &quot;,&quot;)))
+  }
+
+  # ======================= 1b. Add species_name and genus_name =========================
+  # parse names once per genome (not once per row), then join onto hits
+  genome_key &lt;- tibble(query_name = unique(hits$query_name)) %&gt;%
+    mutate(species_name = word(str_trim(query_name), 2, 3),   # e.g. &quot;s__Prevotella sp900548195&quot;
+           genus_name   = word(str_trim(query_name), 2))      # e.g. &quot;s__Prevotella&quot;
+
+  hits &lt;- left_join(hits, genome_key, by = &quot;query_name&quot;)
+
+  cat(nrow(genome_key), &quot;genomes,&quot;,
+      n_distinct(genome_key$species_name), &quot;species,&quot;,
+      n_distinct(genome_key$genus_name), &quot;genera\n&quot;)
+  cat(n_distinct(hits$match_name), &quot;of&quot;, n_metag, &quot;metagenomes have hits\n&quot;)
+
+  # ======================= 1c. Prevalence =============================================
+  t0 &lt;- Sys.time()
+  prevalence_list &lt;- list()   # one table per min_ih x level, stacked below
+
+  for (m in min_ih_cuts) {          # 3, 10, 20, 50, 75
+    for (lev in levels) {           # &quot;species&quot;, &quot;genus&quot;
+      taxon_col &lt;- level_col[[lev]] # &quot;species_name&quot; or &quot;genus_name&quot;
+
+      one &lt;- hits %&gt;%
+        filter(intersect_hashes &gt;= m) %&gt;%                      # hits that meet this min_ih
+        distinct(taxon = .data[[taxon_col]], match_name) %&gt;%   # one row per taxon x metagenome
+        count(taxon, name = &quot;n_present&quot;) %&gt;%                   # metagenomes each taxon is in
+        mutate(freq   = n_present / n_metag,                   # prevalence, 0-1 (this ksize&#39;s n_metag)
+               min_ih = m,
+               level  = lev,
+               method = &quot;strict only&quot;)
+
+      prevalence_list[[length(prevalence_list) + 1]] &lt;- one
+    }
+  }
+
+  # this ksize&#39;s prevalence table, with a ksize column in front
+  prevalence_k &lt;- bind_rows(prevalence_list) %&gt;%
+    mutate(ksize = ksize) %&gt;%
+    select(ksize, level, method, min_ih, taxon, n_present, freq)
+
+  cat(format(nrow(prevalence_k), big.mark = &quot;,&quot;), &quot;prevalence rows, computed in&quot;,
+      round(as.numeric(difftime(Sys.time(), t0, units = &quot;secs&quot;))), &quot;seconds\n&quot;)
+
+  # ======================= 1d. Diagnostics ============================================
+  cat(&quot;\nDenominator check (freq should never exceed 1)\n&quot;)
+  cat(&quot;  n_metag:&quot;, n_metag, &quot;| metagenomes with hits:&quot;, n_distinct(hits$match_name),
+      &quot;| freq range:&quot;, paste(round(range(prevalence_k$freq), 3), collapse = &quot; to &quot;), &quot;\n&quot;)
+
+  cat(&quot;\nName parsing\n&quot;)
+  cat(&quot;  NA species_name:&quot;, sum(is.na(genome_key$species_name)),
+      &quot;| NA genus_name:&quot;, sum(is.na(genome_key$genus_name)), &quot;\n&quot;)
+  writeLines(paste(&quot;   &quot;, head(genome_key$query_name, 5)))
+
+  cat(&quot;\nMost reference genomes per species (pooling inflates prevalence for these)\n&quot;)
+  genome_key %&gt;% count(species_name, sort = TRUE, name = &quot;n_genomes&quot;) %&gt;% head(10) %&gt;% print()
+
+  cat(&quot;\nHits by ih bin\n&quot;)
+  hits %&gt;% count(ih_bin = cut(intersect_hashes, c(build_min_ih - 1, 9, 19, 49, 74, Inf))) %&gt;% print()
+
+  # ======================= keep the small results, drop the big table ==================
+  prevalence_by_k[[as.character(ksize)]] &lt;- prevalence_k
+  params_by_k[[as.character(ksize)]] &lt;- tibble(
+    ksize, n_metag, build_min_ih,
+    source_file  = normalizePath(hits_file),
+    source_mtime = format(file.mtime(hits_file), &quot;%Y-%m-%d %H:%M:%S&quot;)
+  )
+
+  rm(hits, genome_key, prevalence_list, one, prevalence_k)   # free memory before the next ksize
+  invisible(gc())
+}</code></pre>
+<pre><code>## 
+## ==================== k21 ====================
+## &quot;/group/ctbrowngrp6/2026_hehouts_AMD/manysearch/manysearch_k21_min_ih3.rds&quot; up to date (last built 2026-12-03 19:46), loaded 7,102,848 rows
+## 140595 genomes, 140595 species, 29378 genera
+## 103 of 103 metagenomes have hits
+## 357,047 prevalence rows, computed in 9 seconds
+## 
+## Denominator check (freq should never exceed 1)
+##   n_metag: 103 | metagenomes with hits: 103 | freq range: 0.01 to 1 
+## 
+## Name parsing
+##   NA species_name: 0 | NA genus_name: 0 
+##     GCA_022599775 s__Banduia sp022599775 singlehash
+##     GCF_030504645 s__Neorhizobium oryzicola singlehash
+##     GCA_036301425 s__Choladousia sp902363135 singlehash
+##     GCA_022361325 s__Oleiphilus messinensis singlehash
+##     GCF_003947555 s__Streptomyces chartreusis singlehash
+## 
+## Most reference genomes per species (pooling inflates prevalence for these)
+## # A tibble: 10 × 2
+##    species_name                   n_genomes
+##    &lt;chr&gt;                              &lt;int&gt;
+##  1 s__0-14-0-10-38-17 sp002774085         1
+##  2 s__0-14-0-20-30-16 sp002779075         1
+##  3 s__0-14-0-20-30-16 sp903916665         1
+##  4 s__0-14-0-20-34-12 sp002779065         1
+##  5 s__0-14-0-20-34-12 sp038046645         1
+##  6 s__0-14-0-20-40-13 sp002774285         1
+##  7 s__0-14-0-20-44-26 sp002779055         1
+##  8 s__0-14-0-20-45-22 sp002774355         1
+##  9 s__0-14-0-20-45-22 sp028719225         1
+## 10 s__0-14-0-20-45-22 sp041645495         1
+## 
+## Hits by ih bin
+## # A tibble: 5 × 2
+##   ih_bin         n
+##   &lt;fct&gt;      &lt;int&gt;
+## 1 (2,9]    5675384
+## 2 (9,19]   1118811
+## 3 (19,49]   242066
+## 4 (49,74]    15579
+## 5 (74,Inf]   51008</code></pre>
+</div>
+<div id="stack-the-ksizes" class="section level2">
+<h2>2. Stack the ksizes</h2>
+<pre class="r"><code>prevalence_table &lt;- bind_rows(prevalence_by_k) %&gt;%
+  select(taxon, n_present, freq, level, ksize, min_ih, method) %&gt;%   # column order
+  arrange(desc(n_present), taxon)                                    # most prevalent first, then A-Z
+
+calc_params &lt;- bind_rows(params_by_k) %&gt;%
+  mutate(min_ih_cuts   = paste(min_ih_cuts, collapse = &quot;;&quot;),
+         min_freq_cuts = paste(min_freq_cuts, collapse = &quot;;&quot;),
+         levels        = paste(levels, collapse = &quot;;&quot;),
+         computed      = format(Sys.time(), &quot;%Y-%m-%d %H:%M:%S&quot;))
+
+rm(prevalence_by_k, params_by_k)
+
+prevalence_table %&gt;% count(ksize, level, min_ih, name = &quot;n_taxa&quot;) %&gt;% print(n = Inf)</code></pre>
+<pre><code>## # A tibble: 10 × 4
+##    ksize level   min_ih n_taxa
+##    &lt;dbl&gt; &lt;chr&gt;    &lt;dbl&gt;  &lt;int&gt;
+##  1    21 genus        3  29378
+##  2    21 genus       10  22897
+##  3    21 genus       20  11518
+##  4    21 genus       50   2458
+##  5    21 genus       75   1822
+##  6    21 species      3 140595
+##  7    21 species     10 101137
+##  8    21 species     20  37433
+##  9    21 species     50   5768
+## 10    21 species     75   4041</code></pre>
+<pre class="r"><code>calc_params %&gt;% select(ksize, n_metag) %&gt;% print()</code></pre>
+<pre><code>## # A tibble: 1 × 2
+##   ksize n_metag
+##   &lt;dbl&gt;   &lt;int&gt;
+## 1    21     103</code></pre>
+</div>
+<div id="core-counts" class="section level2">
+<h2>3. Core counts</h2>
+<p>Number of core taxa for every ksize × <code>min_ih</code> ×
+<code>min_freq</code> × level. Each ksize is counted from its own rows
+only. The plots read this file.</p>
+<pre class="r"><code>core_counts &lt;- prevalence_table %&gt;%
+  crossing(min_freq = min_freq_cuts) %&gt;%
+  group_by(ksize, level, method, min_ih, min_freq) %&gt;%
+  summarize(n_core = sum(freq &gt;= min_freq), .groups = &quot;drop&quot;) %&gt;%
+  # keep combinations with zero core taxa
+  complete(ksize = ksizes, level = levels, method, min_ih = min_ih_cuts, min_freq = min_freq_cuts,
+           fill = list(n_core = 0L))
+
+core_counts %&gt;%
+  pivot_wider(names_from = min_freq, values_from = n_core, names_prefix = &quot;min_freq_&quot;) %&gt;%
+  print(n = Inf)</code></pre>
+<pre><code>## # A tibble: 10 × 9
+##    ksize level   method      min_ih min_freq_0.8 min_freq_0.85 min_freq_0.9
+##    &lt;dbl&gt; &lt;chr&gt;   &lt;chr&gt;        &lt;dbl&gt;        &lt;int&gt;         &lt;int&gt;        &lt;int&gt;
+##  1    21 genus   strict only      3         9082          6544         3977
+##  2    21 genus   strict only     10          237           153           76
+##  3    21 genus   strict only     20           89            65           36
+##  4    21 genus   strict only     50           42            26           10
+##  5    21 genus   strict only     75           27            14            7
+##  6    21 species strict only      3        11316          5766         2135
+##  7    21 species strict only     10          347           204           80
+##  8    21 species strict only     20          126            78           25
+##  9    21 species strict only     50           43            20            3
+## 10    21 species strict only     75           24             8            1
+## # ℹ 2 more variables: min_freq_0.95 &lt;int&gt;, min_freq_0.999 &lt;int&gt;</code></pre>
+</div>
+<div id="core-species-list" class="section level2">
+<h2>4. Core species list</h2>
+<p>One list per ksize, stacked into one file with a <code>ksize</code>
+column.</p>
+<pre class="r"><code>core_species &lt;- prevalence_table %&gt;%
+  filter(level == &quot;species&quot;, min_ih == list_min_ih, freq &gt;= list_min_freq) %&gt;%
+  rename(species_name = taxon) %&gt;%
+  arrange(ksize, desc(freq))
+
+cat(&quot;Core species at min_ih&quot;, list_min_ih, &quot;and min_freq&quot;, list_min_freq, &quot;\n&quot;)</code></pre>
+<pre><code>## Core species at min_ih 20 and min_freq 0.9</code></pre>
+<pre class="r"><code>core_species %&gt;% count(ksize, name = &quot;n_core_species&quot;) %&gt;% print()</code></pre>
+<pre><code>## # A tibble: 1 × 2
+##   ksize n_core_species
+##   &lt;dbl&gt;          &lt;int&gt;
+## 1    21             25</code></pre>
+</div>
+<div id="write-output-files" class="section level2">
+<h2>5. Write output files</h2>
+<pre class="r"><code>dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+core_species_file &lt;- sprintf(&quot;core_species_min_ih%d_min_freq%d.csv&quot;,
+                             list_min_ih, round(list_min_freq * 100))
+
+outputs &lt;- list(
+  &quot;prevalence_table.csv&quot; = prevalence_table,
+  &quot;core_counts.csv&quot;      = core_counts,
+  &quot;calc_params.csv&quot;      = calc_params
+)
+outputs[[core_species_file]] &lt;- core_species
+
+for (f in names(outputs)) {
+  p &lt;- file.path(out_dir, f)
+  write_csv(outputs[[f]], p)
+  cat(sprintf(&#39;&quot;%s&quot; written (%s bytes)\n&#39;, normalizePath(p), format(file.size(p), big.mark = &quot;,&quot;)))
+}</code></pre>
+<pre><code>## &quot;/group/ctbrowngrp6/2026_hehouts_AMD/R/core_prevalence/prevalence_table.csv&quot; written (25,354,331 bytes)
+## &quot;/group/ctbrowngrp6/2026_hehouts_AMD/R/core_prevalence/core_counts.csv&quot; written (1,676 bytes)
+## &quot;/group/ctbrowngrp6/2026_hehouts_AMD/R/core_prevalence/calc_params.csv&quot; written (269 bytes)
+## &quot;/group/ctbrowngrp6/2026_hehouts_AMD/R/core_prevalence/core_species_min_ih20_min_freq90.csv&quot; written (1,850 bytes)</code></pre>
+</div>
 <div id="glossary" class="section level2">
 <h2>Glossary</h2>
 <p>Terms here follow <code>dib-lab/2026-pancoding-core</code>
@@ -403,8 +789,9 @@ notebook.</td>
 <tr class="odd">
 <td><code>ksize</code></td>
 <td>k-mer size of the sketches compared by manysearch (21 or 31). Raw
-outputs are named <code>SRR..._k&lt;ksize&gt;.csv</code>. Only k21 is
-used for now.</td>
+outputs are named <code>SRR..._k&lt;ksize&gt;.csv</code>. Each ksize is
+a fully separate analysis; outputs have a <code>ksize</code>
+column.</td>
 <td>sourmash <code>-k</code>.</td>
 </tr>
 <tr class="even">
@@ -420,46 +807,39 @@ used for now.</td>
 <code>INTERSECT_THRESHOLD</code> (notebook).</td>
 </tr>
 <tr class="even">
-<td><code>min_metag</code></td>
-<td>A genome is kept only if it has ≥ <code>build_min_ih</code> ih in at
-least this many metagenomes. Size-reduction filter applied at build
-time.</td>
-<td>Not used in pancoding-core.</td>
-</tr>
-<tr class="odd">
 <td><code>species_name</code></td>
 <td>Words 2–3 of <code>query_name</code>
 (e.g. <code>s__Prevotella sp900548195</code>). Replaces
 <code>species</code> from the older Rmds.</td>
 <td>Same name and same parsing as the notebook.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>genus_name</code></td>
 <td>Word 2 of <code>query_name</code> (e.g. <code>s__Prevotella</code>).
 Replaces <code>genus</code> from the older Rmds.</td>
 <td>Not used in pancoding-core.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>level</code></td>
 <td>Whether <code>taxon</code> is a <code>species_name</code> or a
 <code>genus_name</code>.</td>
 <td>Not used (species only).</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>taxon</code></td>
 <td>The species_name or genus_name a row describes.</td>
 <td><code>species_name</code>.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>n_metag</code></td>
-<td>Denominator: number of metagenomes = number of
+<td>Denominator, per ksize: number of metagenomes = number of
 <code>SRR*_k&lt;ksize&gt;.csv</code> files, <strong>including
 metagenomes with no hits</strong>. Replaces <code>n_srr</code>.</td>
 <td>Same name, but pancoding-core counts only metagenomes <em>with</em>
 hits (distinct <code>match_name</code> after filtering). Ours is the
 more conservative denominator.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>n_present</code></td>
 <td>Number of distinct metagenomes a taxon is found in (at a given
 <code>min_ih</code>).</td>
@@ -467,27 +847,27 @@ more conservative denominator.</td>
 distinct metagenomes. Distinct is required here because several genomes
 can share one species.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>freq</code></td>
 <td>Prevalence of a taxon: <code>n_present / n_metag</code>, from 0 to
 1. Called “prevalence” in prose and plot titles.</td>
 <td><code>freq</code> (script, 0–1); <code>p_gtdb</code> /
 <code>p_mags</code> (notebook, 0–100).</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>min_freq</code></td>
 <td>Prevalence cutoff. A taxon with <code>freq &gt;= min_freq</code> is
 <strong>core</strong>.</td>
 <td><code>--min-frequency</code> (script), <code>FREQ_THRESHOLD</code>
 (notebook).</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td>core</td>
 <td>Taxa with <code>freq &gt;= min_freq</code> at a given
 <code>min_ih</code>.</td>
 <td>Used only in the notebook title; not formally defined there.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>method</code></td>
 <td>How hits were chosen. Currently always <code>&quot;strict only&quot;</code>:
 every hit must meet <code>min_ih</code>. Kept so that
@@ -497,293 +877,6 @@ may be called <code>ih_gate</code>).</td>
 </tr>
 </tbody>
 </table>
-</div>
-<div id="why-min_metag" class="section level2">
-<h2>Why <code>min_metag</code>?</h2>
-<p>The raw SRR CSVs total about 4 GB. Most rows are weak hits (1–2 ih)
-or genomes that only show up in one or two metagenomes. The build step
-keeps a row only if:</p>
-<ol style="list-style-type: decimal">
-<li>it has <code>intersect_hashes &gt;= build_min_ih</code> (3),
-<strong>and</strong></li>
-<li>its genome has ≥ 3 ih in at least <code>min_metag</code> (3)
-metagenomes.</li>
-</ol>
-<p>Rule 2 only removes genomes seen in fewer than 3 of ~103 metagenomes
-(&lt; 3% prevalence). They are nowhere near any <code>min_freq</code>
-cutoff used here (≥ 80%), so core results are unchanged, and the working
-file is much smaller. <code>min_metag</code> is applied once, at
-<code>build_min_ih</code>. It is not reapplied at higher
-<code>min_ih</code> values. That doesn’t matter for core, for the same
-reason.</p>
-<pre class="r"><code>knitr::opts_chunk$set(echo = TRUE)
-library(tidyverse)</code></pre>
-</div>
-<div id="parameters" class="section level2">
-<h2>Parameters</h2>
-<pre class="r"><code>ksize &lt;- 21          # k-mer size of the manysearch outputs to use (SRR..._k21.csv)
-
-# build (slim hits table)
-build_min_ih &lt;- 3    # smallest min_ih any analysis will use; rows below this are dropped at build
-min_metag    &lt;- 3    # genome must have &gt;= build_min_ih in at least this many metagenomes
-
-# analysis
-min_ih_cuts   &lt;- c(3, 10, 20, 50, 75)                # every min_ih the plots can use
-min_freq_cuts &lt;- c(0.80, 0.85, 0.90, 0.95, 0.999)    # every prevalence cutoff the plots can use
-levels        &lt;- c(&quot;species&quot;, &quot;genus&quot;)
-
-# core species list written to file
-list_min_ih   &lt;- 20
-list_min_freq &lt;- 0.90
-
-stopifnot(all(min_ih_cuts &gt;= build_min_ih),
-          list_min_ih %in% min_ih_cuts, list_min_freq %in% min_freq_cuts)
-
-in_dir    &lt;- &quot;../manysearch&quot;
-out_dir   &lt;- &quot;./core_prevalence&quot;
-hits_file &lt;- file.path(in_dir, sprintf(&quot;manysearch_k%d_min_ih%d_min_metag%d.rds&quot;,
-                                       ksize, build_min_ih, min_metag))
-
-srr_files &lt;- list.files(in_dir, pattern = sprintf(&quot;^SRR.*_k%d\\.csv$&quot;, ksize), full.names = TRUE)
-n_metag   &lt;- length(srr_files)   # denominator: every metagenome, even ones with no hits
-
-cat(n_metag, sprintf(&quot;SRR*_k%d csvs in&quot;, ksize), in_dir, &quot;\n&quot;)</code></pre>
-<pre><code>## 103 SRR*_k21 csvs in ../manysearch</code></pre>
-<pre class="r"><code>cat(&quot;Build:     min_ih &gt;=&quot;, build_min_ih, &quot;in &gt;=&quot;, min_metag, &quot;metagenomes\n&quot;)</code></pre>
-<pre><code>## Build:     min_ih &gt;= 3 in &gt;= 3 metagenomes</code></pre>
-<pre class="r"><code>cat(&quot;min_ih:   &quot;, paste(min_ih_cuts, collapse = &quot;, &quot;), &quot;\n&quot;)</code></pre>
-<pre><code>## min_ih:    3, 10, 20, 50, 75</code></pre>
-<pre class="r"><code>cat(&quot;min_freq: &quot;, paste(min_freq_cuts, collapse = &quot;, &quot;), &quot;\n&quot;)</code></pre>
-<pre><code>## min_freq:  0.8, 0.85, 0.9, 0.95, 0.999</code></pre>
-<pre class="r"><code>cat(&quot;Levels:   &quot;, paste(levels, collapse = &quot;, &quot;), &quot;\n&quot;)</code></pre>
-<pre><code>## Levels:    species, genus</code></pre>
-</div>
-<div id="build-the-slim-hits-table-slow-only-when-stale" class="section level2">
-<h2>1. Build the slim hits table (slow, only when stale)</h2>
-<p>Rebuilt if the <code>.rds</code> file is missing, or if any
-<code>SRR*_k&lt;ksize&gt;.csv</code> is newer than it. Changing
-<code>ksize</code>, <code>build_min_ih</code> or <code>min_metag</code>
-changes the file name, which also triggers a rebuild. Deleting an SRR
-does not trigger one, so <code>touch ../manysearch/SRR*_k21.csv</code>
-afterward.</p>
-<p>Each SRR CSV is read once, only 3 columns, and filtered right away.
-Only the small filtered pieces are held in memory.</p>
-<pre class="r"><code>need_build &lt;- !file.exists(hits_file) || any(file.mtime(srr_files) &gt; file.mtime(hits_file))
-
-if (need_build) {
-  t0 &lt;- Sys.time()
-  pieces &lt;- vector(&quot;list&quot;, n_metag)
-
-  for (i in seq_along(srr_files)) {
-    pieces[[i]] &lt;- read_csv(srr_files[i],
-                            col_select = c(query_name, match_name, intersect_hashes),
-                            col_types  = cols(query_name = &quot;c&quot;, match_name = &quot;c&quot;,
-                                              intersect_hashes = &quot;d&quot;),
-                            show_col_types = FALSE) %&gt;%
-      filter(intersect_hashes &gt;= build_min_ih)
-  }
-
-  hits &lt;- bind_rows(pieces)
-  rm(pieces)
-
-  # min_metag: keep genomes with &gt;= build_min_ih in at least min_metag metagenomes
-  kept_genomes &lt;- hits %&gt;%
-    distinct(query_name, match_name) %&gt;%
-    count(query_name) %&gt;%
-    filter(n &gt;= min_metag) %&gt;%
-    pull(query_name)
-
-  n_before &lt;- n_distinct(hits$query_name)
-  hits &lt;- filter(hits, query_name %in% kept_genomes)
-
-  # temp file + rename, so a crash never leaves a &quot;finished&quot; file
-  tmp &lt;- paste0(hits_file, &quot;.tmp&quot;)
-  saveRDS(hits, tmp, compress = FALSE)   # uncompressed: bigger on disk, much faster to load
-  file.rename(tmp, hits_file)
-
-  cat(sprintf(&quot;%d of %d genomes kept (&gt;= %d ih in &gt;= %d metagenomes)\n&quot;,
-              length(kept_genomes), n_before, build_min_ih, min_metag))
-  cat(format(nrow(hits), big.mark = &quot;,&quot;), &quot;rows written to&quot;, normalizePath(hits_file),
-      &quot;in&quot;, round(as.numeric(difftime(Sys.time(), t0, units = &quot;mins&quot;)), 1), &quot;min\n&quot;)
-} else {
-  hits &lt;- readRDS(hits_file)
-  cat(sprintf(&#39;&quot;%s&quot; up to date (last built %s), loaded %s rows\n&#39;,
-              normalizePath(hits_file), format(file.mtime(hits_file), &quot;%Y-%m-%d %H:%M&quot;),
-              format(nrow(hits), big.mark = &quot;,&quot;)))
-}</code></pre>
-<pre><code>## &quot;/group/ctbrowngrp6/2026_hehouts_AMD/manysearch/manysearch_k21_min_ih3_min_metag3.rds&quot; up to date (last built 2026-12-03 17:49), loaded 7,100,508 rows</code></pre>
-</div>
-<div id="add-species_name-and-genus_name" class="section level2">
-<h2>2. Add species_name and genus_name</h2>
-<p>Names are parsed once per genome, then joined, instead of once per
-row.</p>
-<pre class="r"><code>genome_key &lt;- tibble(query_name = unique(hits$query_name)) %&gt;%
-  mutate(species_name = word(str_trim(query_name), 2, 3),
-         genus_name   = word(str_trim(query_name), 2))
-
-hits &lt;- left_join(hits, genome_key, by = &quot;query_name&quot;)
-
-level_col &lt;- c(species = &quot;species_name&quot;, genus = &quot;genus_name&quot;)
-
-cat(nrow(genome_key), &quot;genomes,&quot;,
-    n_distinct(genome_key$species_name), &quot;species,&quot;,
-    n_distinct(genome_key$genus_name), &quot;genera\n&quot;)</code></pre>
-<pre><code>## 138984 genomes, 138984 species, 29283 genera</code></pre>
-<pre class="r"><code>cat(n_distinct(hits$match_name), &quot;of&quot;, n_metag, &quot;metagenomes have hits\n&quot;)</code></pre>
-<pre><code>## 103 of 103 metagenomes have hits</code></pre>
-</div>
-<div id="prevalence-table" class="section level2">
-<h2>3. Prevalence table</h2>
-<p>For each <code>min_ih</code> and level: keep hits with
-<code>intersect_hashes &gt;= min_ih</code>, count distinct metagenomes
-per taxon (<code>n_present</code>), and compute
-<code>freq = n_present / n_metag</code>. That is 5 <code>min_ih</code>
-values × 2 levels = 10 passes over the table.</p>
-<pre class="r"><code>prevalence_at &lt;- function(m, level) {
-  hits %&gt;%
-    filter(intersect_hashes &gt;= m) %&gt;%
-    distinct(taxon = .data[[level_col[[level]]]], match_name) %&gt;%
-    count(taxon, name = &quot;n_present&quot;) %&gt;%
-    mutate(freq   = n_present / n_metag,
-           min_ih = m,
-           level  = level,
-           method = &quot;strict only&quot;)
-}
-
-t0 &lt;- Sys.time()
-prevalence_table &lt;- expand_grid(m = min_ih_cuts, level = levels) %&gt;%
-  pmap(\(m, level) prevalence_at(m, level)) %&gt;%
-  list_rbind() %&gt;%
-  select(level, method, min_ih, taxon, n_present, freq) %&gt;%
-  arrange(level, min_ih, desc(freq))
-
-cat(format(nrow(prevalence_table), big.mark = &quot;,&quot;), &quot;rows, computed in&quot;,
-    round(as.numeric(difftime(Sys.time(), t0, units = &quot;secs&quot;))), &quot;seconds\n&quot;)</code></pre>
-<pre><code>## 355,341 rows, computed in 13 seconds</code></pre>
-</div>
-<div id="core-counts" class="section level2">
-<h2>4. Core counts</h2>
-<p>Number of core taxa for every <code>min_ih</code> ×
-<code>min_freq</code> × level. The plots read this file.</p>
-<pre class="r"><code>core_counts &lt;- prevalence_table %&gt;%
-  crossing(min_freq = min_freq_cuts) %&gt;%
-  group_by(level, method, min_ih, min_freq) %&gt;%
-  summarize(n_core = sum(freq &gt;= min_freq), .groups = &quot;drop&quot;) %&gt;%
-  # keep combinations with zero core taxa
-  complete(level = levels, method, min_ih = min_ih_cuts, min_freq = min_freq_cuts,
-           fill = list(n_core = 0L))
-
-core_counts %&gt;%
-  pivot_wider(names_from = min_freq, values_from = n_core, names_prefix = &quot;min_freq_&quot;) %&gt;%
-  print(n = Inf)</code></pre>
-<pre><code>## # A tibble: 10 × 8
-##    level   method   min_ih min_freq_0.8 min_freq_0.85 min_freq_0.9 min_freq_0.95
-##    &lt;chr&gt;   &lt;chr&gt;     &lt;dbl&gt;        &lt;int&gt;         &lt;int&gt;        &lt;int&gt;         &lt;int&gt;
-##  1 genus   strict …      3         9082          6544         3977          1556
-##  2 genus   strict …     10          237           153           76            28
-##  3 genus   strict …     20           89            65           36             9
-##  4 genus   strict …     50           42            26           10             3
-##  5 genus   strict …     75           27            14            7             2
-##  6 species strict …      3        11316          5766         2135           500
-##  7 species strict …     10          347           204           80            18
-##  8 species strict …     20          126            78           25             5
-##  9 species strict …     50           43            20            3             1
-## 10 species strict …     75           24             8            1             1
-## # ℹ 1 more variable: min_freq_0.999 &lt;int&gt;</code></pre>
-</div>
-<div id="core-species-list" class="section level2">
-<h2>5. Core species list</h2>
-<pre class="r"><code>core_species &lt;- prevalence_table %&gt;%
-  filter(level == &quot;species&quot;, min_ih == list_min_ih, freq &gt;= list_min_freq) %&gt;%
-  rename(species_name = taxon) %&gt;%
-  arrange(desc(freq))
-
-cat(nrow(core_species), &quot;core species at min_ih&quot;, list_min_ih,
-    &quot;and min_freq&quot;, list_min_freq, &quot;\n&quot;)</code></pre>
-<pre><code>## 25 core species at min_ih 20 and min_freq 0.9</code></pre>
-</div>
-<div id="diagnostics" class="section level2">
-<h2>6. Diagnostics</h2>
-<pre class="r"><code>cat(&quot;Denominator check (freq should never exceed 1)\n&quot;)</code></pre>
-<pre><code>## Denominator check (freq should never exceed 1)</code></pre>
-<pre class="r"><code>cat(&quot;  n_metag:&quot;, n_metag, &quot;| metagenomes with hits:&quot;, n_distinct(hits$match_name),
-    &quot;| freq range:&quot;, paste(round(range(prevalence_table$freq), 3), collapse = &quot; to &quot;), &quot;\n&quot;)</code></pre>
-<pre><code>##   n_metag: 103 | metagenomes with hits: 103 | freq range: 0.01 to 1</code></pre>
-<pre class="r"><code>cat(&quot;\nName parsing\n&quot;)</code></pre>
-<pre><code>## 
-## Name parsing</code></pre>
-<pre class="r"><code>cat(&quot;  NA species_name:&quot;, sum(is.na(genome_key$species_name)),
-    &quot;| NA genus_name:&quot;, sum(is.na(genome_key$genus_name)), &quot;\n&quot;)</code></pre>
-<pre><code>##   NA species_name: 0 | NA genus_name: 0</code></pre>
-<pre class="r"><code>writeLines(paste(&quot;   &quot;, head(genome_key$query_name, 5)))</code></pre>
-<pre><code>##     GCA_022599775 s__Banduia sp022599775 singlehash
-##     GCF_030504645 s__Neorhizobium oryzicola singlehash
-##     GCA_036301425 s__Choladousia sp902363135 singlehash
-##     GCA_022361325 s__Oleiphilus messinensis singlehash
-##     GCF_003947555 s__Streptomyces chartreusis singlehash</code></pre>
-<pre class="r"><code>cat(&quot;\nMost reference genomes per species (pooling inflates prevalence for these)\n&quot;)</code></pre>
-<pre><code>## 
-## Most reference genomes per species (pooling inflates prevalence for these)</code></pre>
-<pre class="r"><code>genome_key %&gt;% count(species_name, sort = TRUE, name = &quot;n_genomes&quot;) %&gt;% head(10) %&gt;% print()</code></pre>
-<pre><code>## # A tibble: 10 × 2
-##    species_name                   n_genomes
-##    &lt;chr&gt;                              &lt;int&gt;
-##  1 s__0-14-0-10-38-17 sp002774085         1
-##  2 s__0-14-0-20-30-16 sp002779075         1
-##  3 s__0-14-0-20-30-16 sp903916665         1
-##  4 s__0-14-0-20-34-12 sp002779065         1
-##  5 s__0-14-0-20-34-12 sp038046645         1
-##  6 s__0-14-0-20-40-13 sp002774285         1
-##  7 s__0-14-0-20-44-26 sp002779055         1
-##  8 s__0-14-0-20-45-22 sp002774355         1
-##  9 s__0-14-0-20-45-22 sp028719225         1
-## 10 s__0-14-0-20-45-22 sp041645495         1</code></pre>
-<pre class="r"><code>cat(&quot;\nHits by ih bin\n&quot;)</code></pre>
-<pre><code>## 
-## Hits by ih bin</code></pre>
-<pre class="r"><code>hits %&gt;% count(ih_bin = cut(intersect_hashes, c(build_min_ih - 1, 9, 19, 49, 74, Inf))) %&gt;% print()</code></pre>
-<pre><code>## # A tibble: 5 × 2
-##   ih_bin         n
-##   &lt;fct&gt;      &lt;int&gt;
-## 1 (2,9]    5673044
-## 2 (9,19]   1118811
-## 3 (19,49]   242066
-## 4 (49,74]    15579
-## 5 (74,Inf]   51008</code></pre>
-</div>
-<div id="write-output-files" class="section level2">
-<h2>7. Write output files</h2>
-<pre class="r"><code>dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
-
-calc_params &lt;- tibble(
-  ksize, n_metag, build_min_ih, min_metag,
-  min_ih_cuts   = paste(min_ih_cuts, collapse = &quot;;&quot;),
-  min_freq_cuts = paste(min_freq_cuts, collapse = &quot;;&quot;),
-  levels        = paste(levels, collapse = &quot;;&quot;),
-  source_file   = normalizePath(hits_file),
-  source_mtime  = format(file.mtime(hits_file), &quot;%Y-%m-%d %H:%M:%S&quot;),
-  computed      = format(Sys.time(), &quot;%Y-%m-%d %H:%M:%S&quot;)
-)
-
-core_species_file &lt;- sprintf(&quot;core_species_min_ih%d_min_freq%d.csv&quot;,
-                             list_min_ih, round(list_min_freq * 100))
-
-outputs &lt;- list(
-  &quot;prevalence_table.csv&quot; = prevalence_table,
-  &quot;core_counts.csv&quot;      = core_counts,
-  &quot;calc_params.csv&quot;      = calc_params
-)
-outputs[[core_species_file]] &lt;- core_species
-
-for (f in names(outputs)) {
-  p &lt;- file.path(out_dir, f)
-  write_csv(outputs[[f]], p)
-  cat(sprintf(&#39;&quot;%s&quot; written (%s bytes)\n&#39;, normalizePath(p), format(file.size(p), big.mark = &quot;,&quot;)))
-}</code></pre>
-<pre><code>## &quot;/group/ctbrowngrp6/2026_hehouts_AMD/R/core_prevalence/prevalence_table.csv&quot; written (24,162,050 bytes)
-## &quot;/group/ctbrowngrp6/2026_hehouts_AMD/R/core_prevalence/core_counts.csv&quot; written (1,520 bytes)
-## &quot;/group/ctbrowngrp6/2026_hehouts_AMD/R/core_prevalence/calc_params.csv&quot; written (292 bytes)
-## &quot;/group/ctbrowngrp6/2026_hehouts_AMD/R/core_prevalence/core_species_min_ih20_min_freq90.csv&quot; written (1,769 bytes)</code></pre>
 </div>
 <div id="cleanup" class="section level2">
 <h2>Cleanup</h2>
