@@ -40,7 +40,8 @@ library(tidyverse)
 ## Parameters
 
 ```{r params}
-ksizes <- c(21L, 31L)   # k-mer sizes to analyze; each is a separate analysis (SRR..._k21.csv, SRR..._k31.csv)
+ksizes <- c(21) 
+#ksizes <- c(21, 31)   # k-mer sizes to analyze; each is a separate analysis (SRR..._k21.csv, SRR..._k31.csv)
 
 # build (slim hits table)
 build_min_ih <- 3    # smallest min_ih any analysis will use; rows below this are dropped at build
