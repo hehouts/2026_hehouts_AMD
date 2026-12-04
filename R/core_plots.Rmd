@@ -234,11 +234,17 @@ save_a(plot_a2z, "A2z_core_genus_zoom.png")
 
 - **input files:** the number of core taxa for every combination of intersect-hash cutoff, prevalence cutoff, and level (species or genus), from `core_calculations.Rmd`
 - **input file names:** `./core_prevalence/core_counts.csv`, `./core_prevalence/calc_params.csv`
-- **plot attributes:** line chart, total core species (y) by `min_ih` cutoff (x), one line per prevalence cutoff `min_freq`. Darker lines are stricter prevalence cutoffs. One panel per ksize, stacked, shared y-axis. Saved as `./plots/C_core_species_by_min_ih.png`.
+- **plot attributes:** line chart, total core species (y) by `min_ih` cutoff (x), one line per prevalence cutoff `min_freq`, without `c_drop_ih`, y-axis pseudo-log. Darker lines are stricter prevalence cutoffs. One panel per ksize, stacked, shared y-axis. Saved as `./plots/C_core_species_by_min_ih.png`.
 
 ```{r plot-c}
+# min_ih cutoffs left out of plot C
+c_drop_ih <- 3
+
+# y-axis breaks; the axis is pseudo-log (log-like above ~5, linear near 0) so 0 counts still show
+c_y_breaks <- c(0, 1, 3, 10, 30, 100, 300, 1000, 3000)
+
 plot_c_data <- core_counts %>%
-  filter(level == "species", method == "strict only") %>%
+  filter(level == "species", method == "strict only", !min_ih %in% c_drop_ih) %>%
   mutate(prevalence = factor(pct(min_freq), levels = pct(sort(unique(min_freq)))))
 
 plot_c <- ggplot(plot_c_data, aes(x = factor(min_ih), y = n_core,
@@ -246,7 +252,9 @@ plot_c <- ggplot(plot_c_data, aes(x = factor(min_ih), y = n_core,
   geom_line(linewidth = 0.8) +
   geom_point(size = 2) +
   scale_color_manual(values = pal[c(1, 2, 4, 6, 7)]) +
-  labs(x = "min_ih (minimum intersect hashes)", y = "Core species",
+  scale_y_continuous(trans = scales::pseudo_log_trans(sigma = 1, base = 10),
+                     breaks = c_y_breaks) +
+  labs(x = "min_ih (minimum intersect hashes)", y = "Core species (log scale)",
        color = "Prevalence cutoff",
        title = "Core species by intersect-hash cutoff",
        subtitle = "Strict only, one line per prevalence cutoff") +
