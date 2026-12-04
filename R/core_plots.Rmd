@@ -25,7 +25,6 @@ Terms follow `dib-lab/2026-pancoding-core` where possible. See `core_calculation
 | `ksize` | k-mer size of the manysearch outputs used (k21 for now). Shown in each subtitle and PNG name. | sourmash `-k`. |
 | `match_name` / metagenome | One SRR accession. | "metagenome" (script), "accession" (notebook). |
 | `min_ih` | Minimum `intersect_hashes` for a hit to count. Replaces "gate". | `--min-intersect`, `INTERSECT_THRESHOLD`. |
-| `min_metag` | Build-time filter: a genome must have ≥ 3 ih in ≥ 3 metagenomes to be kept at all. It shrinks the working file and can't change core at the cutoffs used. | Not used. |
 | `n_metag` | Number of metagenomes = number of `SRR*_k<ksize>.csv` files, including ones with no hits. | Same name, but pancoding-core counts only metagenomes with hits. |
 | `n_present` | Distinct metagenomes a taxon is found in. | Not named; they count rows. |
 | `freq` / prevalence | `n_present / n_metag` (0–1). "Prevalence" in titles and axis labels. | `freq` (script), `p_gtdb`/`p_mags` (notebook, %). |
@@ -81,7 +80,6 @@ calc_params <- read_csv(params_file, col_types = cols(.default = "c"))
 
 ksize     <- as.integer(calc_params$ksize)
 n_metag   <- as.integer(calc_params$n_metag)
-min_metag <- as.integer(calc_params$min_metag)
 
 # staleness check: was the hits table rebuilt after the calculations ran?
 src <- calc_params$source_file
@@ -91,7 +89,7 @@ if (file.exists(src) &&
 }
 
 cat("Calculations run:", calc_params$computed, "\n")
-cat("ksize:", ksize, "| n_metag:", n_metag, "| min_metag:", min_metag, "\n")
+cat("ksize:", ksize, "| n_metag:", n_metag, "\n")
 cat("min_ih:  ", calc_params$min_ih_cuts, "\n")
 cat("min_freq:", calc_params$min_freq_cuts, "\n")
 ```
