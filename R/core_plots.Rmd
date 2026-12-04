@@ -37,6 +37,8 @@ Terms follow `dib-lab/2026-pancoding-core` where possible. See `core_calculation
 ```{r setup, message = FALSE, warning = FALSE}
 knitr::opts_chunk$set(echo = TRUE)
 library(tidyverse)
+#install.packages("paletteer")
+library(paletteer)
 ```
 
 ## Parameters and shared settings
@@ -51,11 +53,14 @@ png_width  <- 8     # inches
 png_height <- 9     # tall enough for two stacked panels
 png_dpi    <- 300
 
-# colors from RColorBrewer YlOrBr, skipping the palest shades
-ylorbr <- RColorBrewer::brewer.pal(9, "YlOrBr")
+# colors from RColorBrewer YlOrBr (9 class)
+ylorbr <- paletteer_d("RColorBrewer::YlOrBr")
 
-# brown, panel headers (#993404)
-brown <- ylorbr[8]
+# tan, strict only (#FEE391)
+tan <- as.character(ylorbr[3])
+
+# brown, recovered and panel headers (#993404)
+brown <- as.character(ylorbr[8])
 
 # x-axis labels for prevalence cutoffs, e.g. 0.999 -> "99.9%"
 pct <- \(x) paste0(signif(x * 100, 3), "%")
@@ -114,11 +119,27 @@ cat("min_freq:", calc_params$min_freq_cuts[1], "\n")
 
 - **input files:** the number of core taxa for every combination of intersect-hash cutoff, prevalence cutoff, and level (species or genus), from `core_calculations.Rmd`
 - **input file names:** `./core_prevalence/core_counts.csv`, `./core_prevalence/calc_params.csv`
-- **plot attributes:** bar chart, strict only. One panel per `min_ih` cutoff (side by side, shared y-axis); within a panel, one bar per prevalence cutoff `min_freq`, height = number of core taxa, count labeled above the bar. One plot per level × ksize:
+- **plot attributes:** bar chart, strict only. One panel per `min_ih` cutoff (side by side, shared y-axis); within a panel, one tan bar per prevalence cutoff in `plot_cuts`, height = number of core taxa. Counts above `label_split` are labeled inside the bar, smaller ones above it; y-axis capped at `y_max`. One plot per level × ksize:
   - A1 species k21, A2 species k31, A3 genus k21, A4 genus k31
   - saved as `./plots/A<n>_core_<level>_k<ksize>.png`
 
 ```{r plot-a-function}
+# recovery threshold for the recovered bars
+# (not used yet: core_counts.csv is strict only until "recovered" returns)
+plot_recov <- 10
+
+# prevalence cutoffs on the x axis
+plot_cuts <- c(0.90, 0.95, 0.999)
+
+# counts above this are labeled inside the bar, at or below it above the bar
+label_split <- 100
+
+# y-axis limit
+y_max <- 200
+
+# dodge, shared by the bars and labels so they line up
+dodge <- position_dodge(width = 0.8, preserve = "single")
+
 # PNG size for the A plots (one row of min_ih panels)
 a_width  <- 12   # inches
 a_height <- 5
@@ -126,15 +147,23 @@ a_height <- 5
 # draws one A plot: core taxa (y) by min_freq (x), one panel per min_ih
 plot_core_by_ih <- function(lvl, k) {
   d <- core_counts %>%
-    filter(level == lvl, ksize == k, method == "strict only") %>%
+    filter(level == lvl, ksize == k, method == "strict only",
+           map_lgl(min_freq, \(f) any(near(f, plot_cuts)))) %>%
     mutate(min_freq = factor(min_freq, levels = sort(unique(min_freq))))
+  missing <- setdiff(plot_cuts, as.numeric(levels(d$min_freq)))
+  if (length(missing) > 0) warning("plot_cuts not in core_counts.csv: ", paste(missing, collapse = ", "))
   if (nrow(d) == 0) stop(sprintf("No rows for level = %s, ksize = %d", lvl, k))
 
-  ggplot(d, aes(x = min_freq, y = n_core)) +
-    geom_col(fill = ylorbr[6], width = 0.8) +
-    geom_text(aes(label = n_core), vjust = -0.4, size = 3, color = "navy") +
+  ggplot(d, aes(x = min_freq, y = n_core, fill = method, group = method)) +
+    geom_col(position = dodge, width = 0.7) +
+    # large counts inside the bar at the bottom (y = 0), small counts above the bar
+    geom_text(aes(y = if_else(n_core > label_split, 0, n_core), label = n_core),
+              position = dodge, angle = 90, hjust = -0.15, vjust = 0.5,
+              size = 3, color = "navy") +
+    scale_fill_manual(values = c("strict only" = tan, "recovered" = brown), guide = "none") +
     scale_x_discrete(labels = \(x) pct(as.numeric(x))) +
-    scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +
+    coord_cartesian(ylim = c(0, y_max)) +
     facet_wrap(~ min_ih, nrow = 1, labeller = label_both) +   # shared y-axis across min_ih
     labs(x = "Minimum prevalence (% of metagenomes)",
          y = sprintf("Core %s", if (lvl == "genus") "genera" else "species"),
@@ -202,7 +231,7 @@ plot_c <- ggplot(plot_c_data, aes(x = factor(min_ih), y = n_core,
                                   color = prevalence, group = prevalence)) +
   geom_line(linewidth = 0.8) +
   geom_point(size = 2) +
-  scale_color_manual(values = ylorbr[c(4, 5, 6, 7, 9)]) +
+  scale_color_manual(values = as.character(ylorbr[c(4, 5, 6, 7, 9)])) +
   labs(x = "min_ih (minimum intersect hashes)", y = "Core species",
        color = "Prevalence cutoff",
        title = "Core species by intersect-hash cutoff",
