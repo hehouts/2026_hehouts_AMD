@@ -402,7 +402,11 @@ if (use_pval && length(pval_ksizes) > 0) {
 # R2 figure size
 r2_width  <- 10   # inches
 r2_height <- 50
-r2_ytext  <- 5    # y-axis (species name) font size, pt
+# species name font size: sized to fit the rows, so names never overlap.
+# Each row gets (r2_height x 72 pt x ~0.9 of the figure for the panel) / number of species;
+# the font is r2_ytext_fit of that row height, capped at r2_ytext_max.
+r2_ytext_max <- 4      # largest species-name font size, pt
+r2_ytext_fit <- 0.6    # font size as a fraction of row height (lower = more space between names)
 r2_yangle <- 20   # y-axis text angle, degrees
 
 r2_colors <- c("core either way"         = pal[1],   # mustard #ffce1b
@@ -424,6 +428,10 @@ r2_rows <- function(which_hits) {
 }
 
 plot_r2_fn <- function(d, title, hits_note) {
+  row_pt <- r2_height * 72 * 0.9 / n_distinct(d$taxon)        # pt of height per species row
+  ytext  <- min(r2_ytext_max, r2_ytext_fit * row_pt)
+  cat(sprintf("%s: %d species, name font %.1f pt\n", title, n_distinct(d$taxon), ytext))
+
   ggplot(d, aes(y = taxon)) +
     geom_vline(xintercept = focal_freq, linetype = "dashed", color = "grey50") +
     geom_point(aes(x = freq_floor), shape = 1, size = 1.5, color = "grey40") +   # upper bound
@@ -444,7 +452,7 @@ plot_r2_fn <- function(d, title, hits_note) {
     theme_minimal(base_size = 11) +
     theme(legend.position = "top",
           strip.text  = element_text(face = "bold", color = col_strip),
-          axis.text.y = element_text(size = r2_ytext, angle = r2_yangle, hjust = 1))
+          axis.text.y = element_text(size = ytext, angle = r2_yangle, hjust = 1))
 }
 ```
 
