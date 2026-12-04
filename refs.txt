@@ -15,3 +15,11 @@ https://github.com/dib-lab/2026-pancoding-core/blob/main/notebooks/branchwater-e
 
 https://github.com/dib-lab/2026-pancoding-core/blob/main/scripts/add-pvals-to-manysearch.py
 The ‘against’ sketches - should be possible to just give it a file containing paths to all the things you searched.
+
+
+Market analogy:
+The market basket version goes like this. A store wants to know which items get bought together, like bread, milk and eggs. The fraction of receipts containing the whole group is called that group's support. Your samples are the receipts, your species are the items, and cohesion is support. "The biggest set of species present together in 80% of samples" is what the field calls a maximal frequent itemset with 80% support. Picture the grid again: you're looking for the biggest block that's entirely 1s, as many kids as possible across at least 80% of the days.
+
+The key rule that makes this manageable is called downward closure. If a group shows up together on 80% of days, any smaller group of those same kids does too, because removing a kid can only remove absences. That's why dropping species one at a time works: each cut can only raise the joint rate. It also justifies your membership gate. Every species is a group of one, so a species below 80% on its own could never be part of an 80% group anyway. Your 95% gate is just a stricter version of that pre-filter.
+
+The hard part is the explosion of combinations. With n species there are 2 to the n possible groups, so 20 species gives about a million. The exact best answer can be slow to find in general, which is why you use greedy cutting: it's a shortcut that's usually right. With your small member list you could brute-force it to check, if you ever want to be sure.
