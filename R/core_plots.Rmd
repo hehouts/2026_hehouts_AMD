@@ -15,7 +15,6 @@ generates:
   `./plots/A_core_species_by_prevalence.png`
   `./plots/B_core_genera_by_prevalence.png`
   `./plots/C_core_species_by_min_ih.png`
-  `./plots/D_core_cohesion.png`
 
 Each plot has one panel per ksize, stacked vertically (k21 on top, k31 below), with a shared y-axis so the panels can be compared directly. Each ksize is a separate analysis with its own `n_metag`, shown in the panel label.
 
@@ -193,37 +192,4 @@ plot_c <- ggplot(plot_c_data, aes(x = factor(min_ih), y = n_core,
 
 plot_c
 save_png(plot_c, "C_core_species_by_min_ih.png")
-```
-
-## Plot D: Core cohesion
-
-- input file names: `./core_prevalence/core_cohesion.csv`
-- plot attributes: joint prevalence (y, fraction of all samples where every remaining species is present together) by number of species remaining (x, reversed). Starts from the full membership core (species each present in >= 95% of samples at ih >= 20) and drops one species per step, the one whose removal raises joint prevalence the most. Each point is labeled with the species just dropped. Dashed line at 80%. One panel per ksize, stacked. Saved as `./plots/D_core_cohesion.png`.
-
-```{r plot-d}
-core_cohesion <- read_csv(file.path(in_dir, "core_cohesion.csv"), show_col_types = FALSE)
-
-plot_d_data <- core_cohesion %>%
-  filter(min_ih == 20) %>%
-  left_join(k_labels, by = "ksize")
-
-plot_d <- ggplot(plot_d_data, aes(x = n_species, y = joint_prev)) +
-  geom_hline(yintercept = 0.80, linetype = "dashed", color = "grey50") +
-  geom_line(color = "#A0522D", linewidth = 0.8) +
-  geom_point(color = "#A0522D", size = 2) +
-  geom_text(aes(label = dropped), angle = 45, hjust = 0, nudge_y = 0.02,
-            size = 2.3, na.rm = TRUE) +
-  scale_x_reverse(breaks = \(x) unique(round(pretty(x, n = 10)))) +   # integer breaks
-  scale_y_continuous(labels = scales::percent, limits = c(0, 1.15),
-                     breaks = seq(0, 1, 0.2)) +
-  labs(x = "Species remaining", y = "Joint prevalence (% of all samples)",
-       title = "Core cohesion: ih >= 20, membership >= 95%",
-       subtitle = "Greedy removal; label = species just dropped") +
-  facet_wrap(~ k_label, ncol = 1) +
-  coord_cartesian(clip = "off") +                     # let labels run past the panel edge
-  theme_minimal(base_size = 12) +
-  theme(plot.margin = margin(5.5, 60, 5.5, 5.5))      # room on the right for the last label
-
-plot_d
-save_png(plot_d, "D_core_cohesion.png")
 ```
